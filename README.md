@@ -69,3 +69,7 @@ Files never leave the device. The page does fetch a few things from public serve
 - **Video tools** use the browser's MediaRecorder and run in real time. Keep the tab open while they run.
 - **Large phone photos:** on iPhone, photos above about 16 megapixels are processed at a reduced size, because Safari limits canvas size.
 - Works best in current versions of Chrome, Edge, Firefox and Safari.
+
+## License
+
+DocStock is released under the [MIT License](LICENSE). The libraries and fonts it loads from CDNs are not part of this repository and keep their own licenses; see each project's page linked above.
