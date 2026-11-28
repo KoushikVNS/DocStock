@@ -175,6 +175,14 @@ A short **sample** document written in *Markdown*.
 
 > Keep the changelog current — customers read it.
 
+## हिंदी सारांश
+इस सप्ताह **नया ऑनबोर्डिंग** शुरू हुआ और पेज पहले से तेज़ खुलते हैं।
+
+| Team | Owner | Status |
+| --- | --- | --- |
+| Design | Asha | Done |
+| Support | Ravi | In progress |
+
 \`\`\`
 npm run build && npm test
 \`\`\`
@@ -224,7 +232,7 @@ function mdBlocks(md) {
     else if (t.type === 'code') out.push({ t: 'code', text: t.text });
     else if (t.type === 'blockquote') out.push({ t: 'quote', text: strip(t.text) });
     else if (t.type === 'hr') out.push({ t: 'hr' });
-    else if (t.type === 'table') { out.push({ t: 'p', text: t.header.map(c => strip(c.text)).join('   |   ') }); t.rows.forEach(r => out.push({ t: 'p', text: r.map(c => strip(c.text)).join('   |   ') })); }
+    else if (t.type === 'table') out.push({ t: 'table', head: true, rows: [t.header.map(c => strip(c.text)), ...t.rows.map(r => r.map(c => strip(c.text)))] });
     else if (t.type !== 'space' && t.text) out.push({ t: 'p', text: strip(t.text) });
   }
   return out;
@@ -236,9 +244,10 @@ function htmlBlocks(html) {
     for (const n of el.children) {
       const tag = n.tagName.toLowerCase(), txt = T(n.textContent);
       if (/^h[1-6]$/.test(tag)) out.push({ t: 'h' + Math.min(3, +tag[1]), text: txt });
-      else if (tag === 'p') { if (txt) out.push({ t: 'p', text: txt }); }
+      else if (tag === 'p') { n.querySelectorAll('img').forEach(im => im.getAttribute('src') && out.push({ t: 'img', src: im.getAttribute('src') })); if (txt) out.push({ t: 'p', text: txt }); }
+      else if (tag === 'img') { if (n.getAttribute('src')) out.push({ t: 'img', src: n.getAttribute('src') }); }
       else if (tag === 'ul' || tag === 'ol') [...n.children].forEach((li, i) => out.push({ t: 'li', text: (tag === 'ol' ? (i + 1) + '.  ' : '') + T(li.textContent), num: tag === 'ol' }));
-      else if (tag === 'table') [...n.querySelectorAll('tr')].forEach(tr => out.push({ t: 'p', text: [...tr.children].map(td => T(td.textContent)).join('   |   ') }));
+      else if (tag === 'table') { const trs = [...n.querySelectorAll('tr')]; const first = trs[0] ? [...trs[0].children] : []; out.push({ t: 'table', head: !!n.querySelector('th') || (first.length > 0 && first.every(td => td.querySelector('strong,b'))), rows: trs.map(tr => [...tr.children].map(td => T(td.textContent))) }); }
       else if (tag === 'blockquote') out.push({ t: 'quote', text: txt });
       else if (tag === 'pre') out.push({ t: 'code', text: n.textContent });
       else if (tag === 'hr') out.push({ t: 'hr' });
@@ -278,22 +287,22 @@ function textToPdfTool(root, T, cfg) {
   if (T.pending && T.pending[0]) { T.acceptDrop(T.pending); T.pending = null; }
 }
 tool({
-  id: 'markdown-to-pdf', cat: 'convert', name: 'Markdown to PDF', icon: 'pdf',
-  desc: 'Write or paste Markdown and get a clean, paginated PDF document.', kw: 'md pdf export notes readme document',
+  id: 'markdown-to-pdf', cat: 'convert', name: 'Markdown to PDF', icon: 'pdf', hi: true,
+  desc: 'Write or paste Markdown — Hindi included — and get a clean, paginated PDF with tables.', kw: 'md pdf export notes readme document hindi',
   mount(root, T) { preload('marked', 'pdflib'); textToPdfTool(root, T, { sample: SAMPLE_MD, mono: true, label: 'Markdown', accept: '.md,.markdown,.txt', outName: 'notes.pdf', hint: 'Headings, lists, quotes and code blocks are styled.', parse: async md => { await lib('marked'); return mdBlocks(md); } }); },
 });
 tool({
-  id: 'text-to-pdf', cat: 'convert', name: 'Text to PDF', icon: 'pdf',
-  desc: 'Turn plain text or a .txt file into a PDF with your page size and font.', kw: 'txt to pdf notes letter print',
+  id: 'text-to-pdf', cat: 'convert', name: 'Text to PDF', icon: 'pdf', pop: true, hi: true,
+  desc: 'Turn plain text in Hindi, English or any Indian language into a PDF with real, selectable text.', kw: 'txt to pdf notes letter print hindi pdf unicode',
   mount(root, T) {
     preload('pdflib');
-    textToPdfTool(root, T, { sample: 'Sample letter\n\nDear Ms. Okafor,\n\nThank you for meeting with us on Tuesday. As discussed, the revised delivery schedule starts on 3 March, with weekly drops every Monday morning.\n\nPlease reach out if anything changes on your side.\n\nKind regards,\nDaniel', label: 'Text', accept: '.txt,.text,.log,.csv,.md', outName: 'document.pdf', hint: 'Line breaks are kept. Any language works.', parse: txt => txt.split(/\n/).map(l => ({ t: 'p', text: l || ' ' })) });
+    textToPdfTool(root, T, { sample: 'नमूना पत्र\n\nप्रिय श्रीमती शर्मा,\n\nमंगलवार को मिलने के लिए धन्यवाद। जैसा तय हुआ था, नई डिलीवरी 3 मार्च से हर सोमवार सुबह होगी।\n\nSample letter\n\nDear Ms. Okafor,\n\nThank you for meeting with us on Tuesday. As discussed, the revised delivery schedule starts on 3 March, with weekly drops every Monday morning.\n\nPlease reach out if anything changes on your side.\n\nKind regards,\nDaniel', label: 'Text', accept: '.txt,.text,.log,.csv,.md', outName: 'document.pdf', hint: 'Line breaks are kept. Any language works.', parse: txt => txt.split(/\n/).map(l => ({ t: 'p', text: l || ' ' })) });
   },
 });
 
 tool({
-  id: 'word-to-pdf', cat: 'convert', name: 'Word to PDF', icon: 'word', pop: true,
-  desc: 'Convert .docx documents to PDF, keeping headings, paragraphs, lists and tables as text.', kw: 'docx to pdf doc convert word document',
+  id: 'word-to-pdf', cat: 'convert', name: 'Word to PDF', icon: 'word', pop: true, hi: true,
+  desc: 'Convert .docx documents to PDF with headings, lists, tables and images — Hindi included.', kw: 'docx to pdf doc convert word document hindi',
   mount(root, T) {
     preload('mammoth', 'pdflib');
     UI.fileTool(root, T, {
@@ -337,13 +346,18 @@ tool({
 
 tool({
   id: 'zip-create', cat: 'convert', name: 'Create ZIP', icon: 'zip',
-  desc: 'Bundle any files into one compressed .zip archive.', kw: 'compress archive bundle zip files folder',
+  desc: 'Bundle any files into one .zip archive, with an optional AES-256 password.', kw: 'compress archive bundle zip files folder password encrypt',
   mount(root, T) {
     preload('jszip');
     UI.fileTool(root, T, {
       accept: '*', multiple: true, action: 'Create ZIP', actionIcon: 'zip', hint: 'Any file type', sample: async () => [Samples.csv(), Samples.json(), await Samples.image('png')],
-      options(box) { const name = UI.input('name', { value: 'archive.zip' }); const lvl = UI.seg('lvl', [['0', 'Store'], ['6', 'Normal'], ['9', 'Maximum']], '6'); box.append(UI.field('Archive name', name), UI.field('Compression', lvl)); return () => ({ name: ensureExt(name.value.trim() || 'archive', 'zip'), lvl: +lvl.value }); },
+      options(box) { const name = UI.input('name', { value: 'archive.zip' }); const lvl = UI.seg('lvl', [['0', 'Store'], ['6', 'Normal'], ['9', 'Maximum']], '6'); const pw = UI.input('pw', { type: 'password', placeholder: 'Optional' }); box.append(UI.field('Archive name', name), UI.field('Compression', lvl), UI.field('Password', pw, 'Adds AES-256 encryption. Opens in 7-Zip, WinRAR, Keka and this site; Windows Explorer can\'t open AES zips.')); return () => ({ name: ensureExt(name.value.trim() || 'archive', 'zip'), lvl: +lvl.value, pw: pw.value }); },
       async run({ files, opts, progress, out }) {
+        if (opts.pw) {
+          const Z = await lib('zipjs'); const w = new Z.ZipWriter(new Z.BlobWriter('application/zip'), { password: opts.pw, encryptionStrength: 3 }); const used = new Set();
+          for (let i = 0; i < files.length; i++) { const f = files[i]; let n = f.name, k = 1; while (used.has(n)) n = `${baseName(f.name)} (${k++})${extOf(f.name) ? '.' + extOf(f.name) : ''}`; used.add(n); progress(i / files.length, 'Encrypting ' + n); await w.add(n, new Z.BlobReader(f), { level: opts.lvl }); }
+          out.add({ name: opts.name, blob: await w.close(), orig: files.reduce((a, f) => a + f.size, 0), note: `${files.length} files · AES-256` }); return;
+        }
         const Z = await lib('jszip'); const z = new Z(); const used = new Set();
         files.forEach(f => { let n = f.name, i = 1; while (used.has(n)) n = `${baseName(f.name)} (${i++})${extOf(f.name) ? '.' + extOf(f.name) : ''}`; used.add(n); z.file(n, f); });
         const blob = await z.generateAsync({ type: 'blob', compression: opts.lvl ? 'DEFLATE' : 'STORE', compressionOptions: { level: opts.lvl || 1 } }, m => progress(m.percent / 100, 'Compressing'));
@@ -353,17 +367,35 @@ tool({
   },
 });
 
+const ZIP_TYPES = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', pdf: 'application/pdf', mp3: 'audio/mpeg', wav: 'audio/wav', mp4: 'video/mp4', txt: 'text/plain', csv: 'text/csv', json: 'application/json' };
+async function extractEncryptedZip(file, progress, out) {
+  const Z = await lib('zipjs'); const reader = new Z.ZipReader(new Z.BlobReader(file)); const entries = (await reader.getEntries()).filter(e => !e.directory);
+  let pw = '';
+  for (let tries = 0; ; tries++) {
+    pw = await askPassword(file.name, tries > 0);
+    try { await entries.find(e => e.encrypted).getData(new Z.Uint8ArrayWriter(), { password: pw, checkPasswordOnly: true }); break; }
+    catch (e) { if (!/password/i.test(e.message)) throw e; }
+  }
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]; progress(i / entries.length, e.filename);
+    const blob = await e.getData(new Z.BlobWriter(ZIP_TYPES[extOf(e.filename)] || 'application/octet-stream'), { password: pw });
+    out.add({ name: e.filename.split('/').pop(), blob, note: e.filename.includes('/') ? e.filename.slice(0, e.filename.lastIndexOf('/') + 1) : 'decrypted', preview: entries.length <= 60 });
+  }
+  await reader.close();
+}
 tool({
   id: 'zip-extract', cat: 'convert', name: 'Extract ZIP', icon: 'unzip', pop: true,
-  desc: 'Open a .zip archive, see what\'s inside and save files one by one.', kw: 'unzip open archive extract decompress',
+  desc: 'Open a .zip archive — password-protected ones too — and save files one by one.', kw: 'unzip open archive extract decompress password',
   mount(root, T) {
     preload('jszip');
     UI.fileTool(root, T, {
       accept: '.zip,application/zip,application/x-zip-compressed', action: 'Extract files', actionIcon: 'unzip',
-      sample: async () => { const Z = await lib('jszip'); const z = new Z(); z.file('readme.txt', 'Sample archive made by Filesmith.'); z.file('data/orders.csv', SAMPLE_CSV); z.file('images/landscape.jpg', await Samples.image('jpg')); return new File([await z.generateAsync({ type: 'blob' })], 'sample-archive.zip', { type: 'application/zip' }); },
+      sample: async () => { const Z = await lib('jszip'); const z = new Z(); z.file('readme.txt', 'Sample archive made by DocStock.'); z.file('data/orders.csv', SAMPLE_CSV); z.file('images/landscape.jpg', await Samples.image('jpg')); return new File([await z.generateAsync({ type: 'blob' })], 'sample-archive.zip', { type: 'application/zip' }); },
       async run({ files, progress, out }) {
-        const Z = await lib('jszip'); const z = await Z.loadAsync(files[0]);
-        const entries = Object.values(z.files).filter(e => !e.dir); if (!entries.length) throw new Error('This archive is empty.');
+        const TYPES0 = 0; let z, entries;
+        try { const Z = await lib('jszip'); z = await Z.loadAsync(files[0]); entries = Object.values(z.files).filter(e => !e.dir); }
+        catch (err) { if (!/encrypt/i.test(err.message)) throw err; return extractEncryptedZip(files[0], progress, out); }
+        if (!entries.length) throw new Error('This archive is empty.');
         const TYPES = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', pdf: 'application/pdf', mp3: 'audio/mpeg', wav: 'audio/wav', mp4: 'video/mp4', txt: 'text/plain', csv: 'text/csv', json: 'application/json' };
         for (let i = 0; i < entries.length; i++) {
           const e = entries[i]; progress(i / entries.length, e.name);

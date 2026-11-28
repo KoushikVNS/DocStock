@@ -1,8 +1,8 @@
 /* Image tools — canvas based, with a palette PNG encoder for real PNG compression. */
 'use strict';
-const IMG_ACCEPT = 'image/*,.heic,.heif,.svg,.avif';
-const keepFmt = f => { const t = (f.type || '').toLowerCase(); if (/jpe?g/.test(t)) return 'jpg'; if (/webp/.test(t)) return 'webp'; if (/hei[cf]/.test(t) || isHeic(f)) return 'jpg'; return 'png'; };
-const FMT_OPTS = [['jpg', 'JPG'], ['png', 'PNG'], ['webp', 'WebP'], ['gif', 'GIF'], ['bmp', 'BMP'], ['ico', 'ICO']];
+const IMG_ACCEPT = 'image/*,.heic,.heif,.svg,.avif,.tif,.tiff';
+const keepFmt = f => { const t = (f.type || '').toLowerCase(); if (/jpe?g/.test(t)) return 'jpg'; if (/webp/.test(t)) return 'webp'; if (/hei[cf]/.test(t) || isHeic(f)) return 'jpg'; if (isTiff(f)) return 'tiff'; return 'png'; };
+const FMT_OPTS = [['jpg', 'JPG'], ['png', 'PNG'], ['webp', 'WebP'], ['gif', 'GIF'], ['bmp', 'BMP'], ['ico', 'ICO'], ['tiff', 'TIFF']];
 const supportsFilter = (() => { try { const x = document.createElement('canvas').getContext('2d'); return 'filter' in x; } catch { return false; } })();
 
 /* ── PNG-8 encoder: median-cut palette + Floyd–Steinberg + zlib (CompressionStream) ── */
@@ -367,7 +367,7 @@ tool({
         if (o.shadow) { x.shadowColor = 'rgba(0,0,0,.45)'; x.shadowBlur = W * .006; x.shadowOffsetY = W * .002; }
         let mw, mh, draw;
         if (o.kind === 'logo' && logo) { const s = imgSize(logo); mw = W * o.size * 3; mh = mw * s.h / s.w; draw = (px, py) => x.drawImage(logo, px, py, mw, mh); }
-        else { const fs = W * o.size * .5; x.font = `700 ${fs}px "Instrument Sans", system-ui, sans-serif`; x.fillStyle = o.col; x.textBaseline = 'top'; mw = x.measureText(o.text).width; mh = fs; draw = (px, py) => x.fillText(o.text, px, py); }
+        else { const fs = W * o.size * .5; x.font = `700 ${fs}px "Instrument Sans", "Noto Sans Devanagari", system-ui, sans-serif`; x.fillStyle = o.col; x.textBaseline = 'top'; mw = x.measureText(o.text).width; mh = fs; draw = (px, py) => x.fillText(o.text, px, py); }
         if (o.pos === 'tile') { x.save(); x.translate(W / 2, H / 2); x.rotate(-Math.PI / 6); const sx = mw + W * .08, sy = mh * 3.2; for (let yy = -H; yy < H; yy += sy) for (let xx = -W - ((yy / sy) % 2 ? sx / 2 : 0); xx < W; xx += sx) draw(xx, yy); x.restore(); }
         else { const px = o.pos.includes('l') ? m : o.pos.includes('r') ? W - m - mw : (W - mw) / 2; const py = o.pos.includes('t') ? m : o.pos === 'c' ? (H - mh) / 2 : H - m - mh; draw(px, py); }
         x.globalAlpha = 1; x.shadowColor = 'transparent';
@@ -565,7 +565,7 @@ async function readExif(file) {
           if (type === 2) { let s = ''; for (let k = 0; k < cnt - 1 && vo + k < v.byteLength; k++) s += String.fromCharCode(v.getUint8(vo + k)); tags[tag] = s.trim(); }
           else if (type === 3) tags[tag] = g16(vo); else if (type === 4) tags[tag] = g32(vo);
         }
-        return { camera: [tags[0x10F], tags[0x110]].filter(Boolean).join(' '), date: tags[0x132], software: tags[0x131], gps: tags[0x8825] != null };
+        return { camera: [tags[0x10F], tags[0x110]].filter(Boolean).join(' '), date: tags[0x132], software: tags[0x131], gps: tags[0x8825] != null, orientation: tags[0x112] };
       }
       if ((m & 0xFF00) !== 0xFF00 || m === 0xFFDA) break;
       o += 2 + len;
@@ -589,12 +589,16 @@ tool({
           rep.append(h('div', { class: items.length ? (ex.gps ? 'err-box' : 'note') : 'ok-box' }, h('b', null, f.name), ' — ', items.length ? items.join(' · ') : ex ? 'no EXIF found' : 'non-JPEG: embedded text chunks will be removed'));
         }
       },
-      note: 'Photos are re-encoded at 95% quality, which drops all hidden metadata. Rotation is baked in so photos stay upright.',
+      note: 'JPEG and PNG photos are cleaned without re-compressing, so quality is untouched. Rotated photos and other formats are re-saved at 95% quality with the rotation baked in.',
       async run({ files, progress, out }) {
         for (let i = 0; i < files.length; i++) {
-          progress(i / files.length, files[i].name);
-          const c = await fileToCanvas(files[i]); const fmt = keepFmt(files[i]);
-          out.add({ name: baseName(files[i].name) + '-clean.' + fmt, blob: await encodeCanvas(c, fmt, .95), orig: files[i].size });
+          const f = files[i]; progress(i / files.length, f.name);
+          const u8 = new Uint8Array(await f.arrayBuffer()); const ex = await readExif(f);
+          let blob = null, note = 'lossless';
+          if (u8[0] === 0xFF && (!ex || !ex.orientation || ex.orientation === 1)) blob = stripJpegMeta(u8);
+          else if (u8[0] === 0x89) blob = stripPngMeta(u8);
+          if (!blob) { const c = await fileToCanvas(f); blob = await encodeCanvas(c, keepFmt(f) === 'tiff' ? 'png' : keepFmt(f), .95); note = 're-saved'; }
+          out.add({ name: baseName(f.name) + '-clean.' + (blob.type === 'image/png' ? 'png' : blob.type === 'image/webp' ? 'webp' : 'jpg'), blob, orig: f.size, note });
         }
       },
     });
@@ -612,9 +616,10 @@ tool({
         const w = UI.select('w', [['240', '240 px'], ['320', '320 px'], ['480', '480 px'], ['640', '640 px'], ['800', '800 px']], '480');
         const fit = UI.seg('fit', [['cover', 'Fill'], ['contain', 'Fit']], 'cover');
         const bg = UI.color('bg', '#ffffff');
-        const loop = UI.check('loop', 'Loop forever', true);
+        const loop = UI.check('loop', 'Loop forever', true), dither = UI.check('dither', 'Smoother colors (dithering)', true);
         box.append(UI.field('Time per frame', delay), UI.field('Width', w), UI.field('Framing', fit), h('div', { class: 'row' }, h('span', { class: 'lbl' }, 'Background'), bg), loop);
-        return () => ({ delay: +delay.value, w: +w.value, fit: fit.value, bg: bg.value, loop: loop.checked });
+        box.append(dither);
+        return () => ({ delay: +delay.value, w: +w.value, fit: fit.value, bg: bg.value, loop: loop.checked, dither: dither.checked });
       },
       async run({ files, opts, progress, out }) {
         const imgs = []; for (const f of files) imgs.push(await loadImg(f));
@@ -627,7 +632,7 @@ tool({
           const src = resizeCanvas(imgs[i], Math.round(w * k), Math.round(hh * k)); x.drawImage(src, (W - src.width) / 2, (H - src.height) / 2);
           frames.push({ data: x.getImageData(0, 0, W, H).data, delay: opts.delay });
         }
-        const gif = await Enc.gif(frames, W, H, { loop: opts.loop ? 0 : 1, onProgress: p => progress(.3 + p * .7, 'Encoding GIF') });
+        const gif = await Enc.gif(frames, W, H, { loop: opts.loop ? 0 : 1, dither: opts.dither, onProgress: p => progress(.3 + p * .7, 'Encoding GIF') });
         out.add({ name: 'animation.gif', blob: gif, note: `${frames.length} frames · ${W}×${H}`, big: true });
       },
     });
@@ -717,7 +722,7 @@ tool({
       render(img, o, c, k) {
         const { w, h: hh } = imgSize(img); c.width = Math.round(w * k); c.height = Math.round(hh * k);
         const x = c.getContext('2d'); x.drawImage(img, 0, 0, c.width, c.height);
-        const fs = c.width * o.size; x.font = `${fs}px Anton, Impact, "Arial Black", sans-serif`; x.textAlign = 'center'; x.lineJoin = 'round';
+        const fs = c.width * o.size; x.font = `${fs}px Anton, "Noto Sans Devanagari", Impact, "Arial Black", sans-serif`; x.textAlign = 'center'; x.lineJoin = 'round';
         x.lineWidth = fs * .14; x.strokeStyle = o.stroke; x.fillStyle = o.col;
         const draw = (t, base, y) => { if (!t) return; t = o.upper ? t.toUpperCase() : t; const lines = wrapLines(t, s => x.measureText(s).width, c.width * .92); const lh = fs * 1.08; lines.forEach((ln, i) => { const yy = base === 'top' ? y + fs + i * lh : y - (lines.length - 1 - i) * lh; x.strokeText(ln, c.width / 2, yy); x.fillText(ln, c.width / 2, yy); }); };
         draw(o.top, 'top', c.height * .03); draw(o.bot, 'bot', c.height * .96);
@@ -750,6 +755,51 @@ tool({
         if (s) { const n = natSize(img), side = Math.min(n.w, n.h); x.drawImage(img, (n.w - side) / 2, (n.h - side) / 2, side, side, 0, 0, W, H); } else x.drawImage(img, 0, 0, W, H);
         x.restore();
         if (b > 0) { x.lineWidth = b; x.strokeStyle = o.bc; path(b / 2); x.stroke(); }
+      },
+    });
+  },
+});
+
+/* Lossless metadata removal: drop EXIF/XMP/IPTC/comment segments without re-encoding. */
+function stripJpegMeta(u8) {
+  if (u8[0] !== 0xFF || u8[1] !== 0xD8) return null;
+  const parts = [u8.subarray(0, 2)]; let o = 2;
+  while (o < u8.length - 4) {
+    if (u8[o] !== 0xFF) return null;
+    const m = u8[o + 1];
+    if (m === 0xDA) { parts.push(u8.subarray(o)); return new Blob(parts, { type: 'image/jpeg' }); }
+    const len = (u8[o + 2] << 8) | u8[o + 3], seg = u8.subarray(o, o + 2 + len);
+    const app = m >= 0xE0 && m <= 0xEF, icc = m === 0xE2 && String.fromCharCode(...u8.subarray(o + 4, o + 15)) === 'ICC_PROFILE';
+    if (app ? (m === 0xE0 || m === 0xEE || icc) : m !== 0xFE) parts.push(seg);
+    o += 2 + len;
+  }
+  return null;
+}
+function stripPngMeta(u8) {
+  const sig = [137, 80, 78, 71, 13, 10, 26, 10]; if (!sig.every((v, i) => u8[i] === v)) return null;
+  const parts = [u8.subarray(0, 8)], drop = new Set(['tEXt', 'iTXt', 'zTXt', 'eXIf', 'tIME']), dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength); let o = 8;
+  while (o + 8 <= u8.length) { const len = dv.getUint32(o), type = String.fromCharCode(...u8.subarray(o + 4, o + 8)), end = o + 12 + len; if (!drop.has(type)) parts.push(u8.subarray(o, end)); o = end; if (type === 'IEND') break; }
+  return new Blob(parts, { type: 'image/png' });
+}
+
+tool({
+  id: 'ocr-image', cat: 'image', name: 'Image to Text (OCR)', icon: 'scan', hi: true,
+  desc: 'Copy text from photos, screenshots and scans in Hindi, English and 12 more Indian languages.', kw: 'ocr photo to text extract recognise recognize hindi screenshot scan picture',
+  mount(root, T) {
+    preload('tesseract');
+    const res = ocrTextPanel();
+    UI.fileTool(root, T, {
+      accept: IMG_ACCEPT, multiple: true, sortable: true, action: 'Read text', actionIcon: 'scan', sample: () => Samples.scanImage(),
+      note: 'The first run downloads the OCR engine and language data (about 2–15 MB per language). Later runs start quickly.',
+      main(extra) { extra.append(res.panel); },
+      options: box => ocrOptions(box, false),
+      async run({ files, opts, progress, out }) {
+        const txt = await ocrToOutputs(files.length, async i => {
+          let c = await fileToCanvas(files[i], 3200);
+          if (Math.max(c.width, c.height) < 1100) { const k = 1600 / Math.max(c.width, c.height); c = resizeCanvas(c, c.width * k, c.height * k, '#ffffff'); }
+          return { canvas: c, wPt: c.width * .75, hPt: c.height * .75, label: files[i].name };
+        }, opts, progress, out, files.length > 1 ? 'images' : baseName(files[0].name));
+        res.show(txt);
       },
     });
   },

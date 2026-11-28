@@ -3,13 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Filesmith</title>
+<title>DocStock</title>
 <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#151A21" media="(prefers-color-scheme: dark)">
-<meta name="description" content="93 everyday file tools in one tab: PDF, image, audio, video, data conversion, text, developer utilities and calculators. Files are processed on your device.">
+<meta name="description" content="100+ everyday file tools in one tab: PDF, image, audio, video, data conversion, OCR, Hindi typing and calculators. Files are processed on your device.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="DocStock">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Instrument+Sans:wght@400..700&family=JetBrains+Mono:wght@400;600&family=Caveat:wght@600&family=Dancing+Script:wght@600&family=Anton&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Instrument+Sans:wght@400..700&family=JetBrains+Mono:wght@400;600&family=Caveat:wght@600&family=Dancing+Script:wght@600&family=Anton&family=Noto+Sans+Devanagari:wght@400;700&display=swap">
 <style>
 /* Layout: a workshop pegboard. Sticky toolbar, a hero "drop tray" that suggests tools for any file,
    a sticky category rail, card grids per category. Each tool opens as one workbench: work on the left, controls on the right. */
@@ -20,7 +26,7 @@
   --accent:#FFB020; --accent-ink:#1E1400; --accent-soft:#FFEFC4; --accent-line:#E39A0B;
   --focus:#2563EB;
   --ok:#16804A; --warn:#A86300; --bad:#C62F2F;
-  --c-pdf:#DD3F38; --c-image:#0C9A89; --c-media:#8549CC; --c-convert:#D9680A; --c-text:#378F43; --c-dev:#1C6BD0; --c-calc:#CE3787;
+  --c-pdf:#DD3F38; --c-hindi:#5145CD; --c-image:#0C9A89; --c-media:#8549CC; --c-convert:#D9680A; --c-text:#378F43; --c-dev:#1C6BD0; --c-calc:#CE3787;
   --peg: rgb(17 25 33 / .07);
   --shadow: 0 1px 2px rgb(17 25 33 / .06), 0 3px 10px rgb(17 25 33 / .05);
   --shadow-lg: 0 14px 36px rgb(17 25 33 / .14), 0 2px 6px rgb(17 25 33 / .06);
@@ -40,7 +46,7 @@
     --accent:#FFBD3A; --accent-ink:#1E1400; --accent-soft:#30260E; --accent-line:#FFCF6E;
     --focus:#79AEFF;
     --ok:#3DCB7C; --warn:#F2A93B; --bad:#FF6B6B;
-    --c-pdf:#FF6A62; --c-image:#2BC8B3; --c-media:#B17FF2; --c-convert:#FF9A3C; --c-text:#5BC46A; --c-dev:#62A2FF; --c-calc:#F36BB6;
+    --c-pdf:#FF6A62; --c-hindi:#958CFF; --c-image:#2BC8B3; --c-media:#B17FF2; --c-convert:#FF9A3C; --c-text:#5BC46A; --c-dev:#62A2FF; --c-calc:#F36BB6;
     --peg: rgb(255 255 255 / .045);
     --shadow: 0 1px 2px rgb(0 0 0 / .4), 0 3px 10px rgb(0 0 0 / .25);
     --shadow-lg: 0 16px 40px rgb(0 0 0 / .5), 0 2px 6px rgb(0 0 0 / .3);
@@ -54,7 +60,7 @@
   --accent:#FFBD3A; --accent-ink:#1E1400; --accent-soft:#30260E; --accent-line:#FFCF6E;
   --focus:#79AEFF;
   --ok:#3DCB7C; --warn:#F2A93B; --bad:#FF6B6B;
-  --c-pdf:#FF6A62; --c-image:#2BC8B3; --c-media:#B17FF2; --c-convert:#FF9A3C; --c-text:#5BC46A; --c-dev:#62A2FF; --c-calc:#F36BB6;
+  --c-pdf:#FF6A62; --c-hindi:#958CFF; --c-image:#2BC8B3; --c-media:#B17FF2; --c-convert:#FF9A3C; --c-text:#5BC46A; --c-dev:#62A2FF; --c-calc:#F36BB6;
   --peg: rgb(255 255 255 / .045);
   --shadow: 0 1px 2px rgb(0 0 0 / .4), 0 3px 10px rgb(0 0 0 / .25);
   --shadow-lg: 0 16px 40px rgb(0 0 0 / .5), 0 2px 6px rgb(0 0 0 / .3);
@@ -455,6 +461,29 @@ footer.foot b{color:var(--fg);font-family:var(--f-display)}
   .calc-keys button{height:44px}
 }
 
+/* ───── Added widgets ───── */
+.modal{padding:20px;display:flex;flex-direction:column;gap:14px;width:min(440px,100%)}
+.modal .inp{font-size:16px}
+.lang-pick{display:flex;flex-wrap:wrap;gap:6px}
+.lang-pick .chip{height:32px;padding:0 11px;font-size:13px;font-family:var(--f-body),"Noto Sans Devanagari",sans-serif}
+.lang-pick .chip[aria-pressed="true"]{background:color-mix(in oklab, var(--cat,var(--accent)) 16%, var(--surface));border-color:var(--cat,var(--accent-line));color:var(--fg)}
+.lang-pick .chip[aria-pressed="true"]::before{content:"✓";font-weight:800;color:var(--cat,var(--accent-line))}
+.hkeys{display:grid;grid-template-columns:repeat(auto-fill,minmax(44px,1fr));gap:5px}
+.hkeys button{height:44px;border-radius:8px;border:1px solid var(--line);background:var(--surface);font:500 20px/1 "Noto Sans Devanagari",var(--f-body);cursor:pointer;transition:transform .12s var(--spring),background .15s}
+.hkeys button:hover{background:var(--surface-2)}
+.hkeys button:active{transform:scale(.92)}
+.tx-item{position:absolute;display:flex;align-items:flex-start;gap:2px;line-height:1.25;font-family:Helvetica,Arial,"Noto Sans Devanagari",sans-serif;z-index:2}
+.tx-edit{min-width:2ch;padding:0 4px;outline:1.5px dashed color-mix(in oklab, var(--accent-line) 80%, transparent);background:rgb(255 255 255 / .55);white-space:pre;cursor:text;border-radius:3px}
+.tx-edit:focus{outline:2px solid var(--accent-line);background:rgb(255 255 255 / .85)}
+.tx-grip,.tx-del{display:grid;place-items:center;width:20px;height:20px;border-radius:5px;background:var(--accent);color:var(--accent-ink);cursor:grab;flex:none;border:0;padding:0;touch-action:none}
+.tx-del{background:var(--fg);color:var(--bg);cursor:pointer;opacity:0;transition:opacity .15s}
+.tx-item:hover .tx-del,.tx-item:focus-within .tx-del{opacity:1}
+mark.wdd{background:color-mix(in oklab, var(--bad) 40%, transparent);border-radius:3px;text-decoration:line-through}
+mark.wda{background:color-mix(in oklab, var(--ok) 40%, transparent);border-radius:3px}
+#installBtn{flex:none}
+@media (pointer: coarse){ .tx-grip,.tx-del{width:28px;height:28px} .tx-del{opacity:1} }
+@media (max-width: 640px){ #installBtn span{display:none} #installBtn{width:40px;padding:0} }
+
 /* ───── Shared bits used by the phone layout ───── */
 .stack:empty{display:none}
 .dock{display:flex;flex-direction:column;gap:12px}
@@ -619,15 +648,16 @@ footer.foot b{color:var(--fg);font-family:var(--f-display)}
 <body>
 <header class="topbar">
   <div class="wrap">
-    <a class="brand" href="#" aria-label="Filesmith home">
+    <a class="brand" href="#" aria-label="DocStock home">
       <span class="brand-mark"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/></svg></span>
-      <span class="brand-name">Filesmith</span>
+      <span class="brand-name">DocStock</span>
     </a>
     <button class="search-trigger" id="openSearch" type="button" aria-label="Search tools">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
       <span id="searchHint">Search 93 tools…</span>
       <kbd id="kbdHint">Ctrl K</kbd>
     </button>
+    <button class="btn btn-ghost btn-sm" id="installBtn" type="button" hidden title="Install DocStock as an app"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12 M7 10l5 5 5-5 M5 21h14"/></svg><span>Install</span></button>
     <button class="icon-btn" id="themeBtn" type="button" aria-label="Switch light or dark theme" title="Switch theme">
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></svg>
     </button>
@@ -636,18 +666,20 @@ footer.foot b{color:var(--fg);font-family:var(--f-display)}
 <main id="view"></main>
 <footer class="foot">
   <div class="wrap">
-    <div><b>Filesmith</b> · 93 tools for PDFs, images, media, data, text and numbers.</div>
+    <div><b>DocStock</b> · 100+ tools for PDFs, images, media, data, text and numbers — in English and हिंदी.</div>
     <div>Files are processed in your browser and never uploaded. Engines load on demand from public CDNs.</div>
   </div>
 </footer>
 <div class="toasts" id="toasts" aria-live="polite"></div>
 <script src="js/core.js"></script>
+<script src="js/pdf-crypto.js"></script>
 <script src="js/tools-pdf.js"></script>
 <script src="js/tools-image.js"></script>
 <script src="js/tools-media.js"></script>
 <script src="js/tools-convert.js"></script>
 <script src="js/tools-text.js"></script>
 <script src="js/tools-calc.js"></script>
+<script src="js/tools-hindi.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

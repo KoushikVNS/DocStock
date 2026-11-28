@@ -145,11 +145,12 @@ tool({
       main(extra) { pv = videoPreview(extra); pv.v.addEventListener('timeupdate', () => { if (st && document.activeElement !== st) st.value = pv.v.currentTime.toFixed(1); }); },
       async onFiles(files) { await pv.load(files[0]); if (files[0]) { st.value = 0; du.value = Math.min(4, Math.floor(pv.v.duration || 4)); } },
       options(box) {
-        st = UI.num('st', 0, { min: 0, step: .1 }); du = UI.num('du', 4, { min: .5, max: 20, step: .5 });
+        st = UI.num('st', 0, { min: 0, step: .1 }); du = UI.num('du', 4, { min: .5, max: 30, step: .5 });
         const fps = UI.select('fps', [['6', '6 fps · small'], ['10', '10 fps'], ['15', '15 fps · smooth'], ['20', '20 fps']], '10');
-        const w = UI.select('w', [['240', '240 px'], ['320', '320 px'], ['480', '480 px'], ['640', '640 px']], '480');
-        box.append(h('div', { class: 'split' }, UI.field('Start (s)', st), UI.field('Length (s)', du)), h('p', { class: 'hint' }, 'Tip: play the preview and pause where the GIF should start — the start time follows it.'), UI.field('Frame rate', fps), UI.field('Width', w));
-        return () => ({ st: +st.value || 0, du: clamp(+du.value || 4, .5, 20), fps: +fps.value, w: +w.value });
+        const w = UI.select('w', [['240', '240 px'], ['320', '320 px'], ['480', '480 px'], ['640', '640 px'], ['800', '800 px']], '480');
+        const dither = UI.check('dither', 'Smoother colors (dithering)', true);
+        box.append(dither, h('div', { class: 'split' }, UI.field('Start (s)', st), UI.field('Length (s)', du)), h('p', { class: 'hint' }, 'Tip: play the preview and pause where the GIF should start — the start time follows it.'), UI.field('Frame rate', fps), UI.field('Width', w));
+        return () => ({ st: +st.value || 0, du: clamp(+du.value || 4, .5, 30), fps: +fps.value, w: +w.value, dither: dither.checked });
       },
       async run({ files, opts, progress, out }) {
         const v = await openVideo(files[0]); const W = opts.w, H = Math.round(W * v.videoHeight / v.videoWidth / 2) * 2;
@@ -160,7 +161,7 @@ tool({
           frames.push({ data: x.getImageData(0, 0, W, H).data, delay: 1000 / opts.fps });
           progress(i / n * .45, `Capturing frame ${i + 1} of ${n}`);
         }
-        const gif = await Enc.gif(frames, W, H, { onProgress: p => progress(.45 + p * .55, 'Encoding GIF') });
+        const gif = await Enc.gif(frames, W, H, { dither: opts.dither, onProgress: p => progress(.45 + p * .55, 'Encoding GIF') });
         out.add({ name: baseName(files[0].name) + '.gif', blob: gif, note: `${frames.length} frames · ${W}×${H}`, big: true });
       },
     });
@@ -226,11 +227,14 @@ async function reencodeVideo(file, o, progress) {
   const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: o.vbr, audioBitsPerSecond: 128000 });
   const chunks = []; rec.ondataavailable = e => e.data.size && chunks.push(e.data);
   const stopped = new Promise(r => rec.onstop = r);
-  let raf = 0; const draw = () => { x.drawImage(v, 0, 0, W, H); progress(v.currentTime / v.duration, `Re-encoding in real time · ${fmtTime(v.currentTime)} of ${fmtTime(v.duration)}`); if (!v.ended) raf = (v.requestVideoFrameCallback ? v.requestVideoFrameCallback(draw) : requestAnimationFrame(draw)); };
+  const t0 = o.start || 0, t1 = o.end && o.end < v.duration ? o.end : v.duration;
+  if (t0 > 0) await new Promise(r => { v.onseeked = r; v.currentTime = t0; });
+  let finish; const finished = new Promise(r => finish = r); v.onended = () => finish();
+  const draw = () => { x.drawImage(v, 0, 0, W, H); progress((v.currentTime - t0) / (t1 - t0), `Re-encoding in real time · ${fmtTime(v.currentTime - t0)} of ${fmtTime(t1 - t0)}`); if (v.currentTime >= t1 - 0.02) { v.pause(); finish(); return; } if (!v.ended) (v.requestVideoFrameCallback ? v.requestVideoFrameCallback(draw) : requestAnimationFrame(draw)); };
   rec.start(500);
   try { await v.play(); } catch { rec.stop(); throw new Error('Playback was blocked. Click the button again to start.'); }
   draw();
-  await new Promise(r => v.onended = r);
+  await finished;
   rec.stop(); await stopped; stream.getTracks().forEach(t => t.stop()); ac && ac.close();
   if (!chunks.some(c => c.size)) throw new Error('The recording came out empty. Keep this tab visible while it runs, or try WebM.');
   const out = new Blob(chunks, { type: mime.split(';')[0] });
@@ -279,6 +283,32 @@ tool({
       async run({ files, opts, progress, out }) {
         const r = await reencodeVideo(files[0], opts, progress);
         out.add({ name: `${baseName(files[0].name)}-muted.${r.ext}`, blob: r.blob, orig: files[0].size, note: `${r.W}×${r.H}` });
+      },
+    });
+  },
+});
+
+tool({
+  id: 'trim-video', cat: 'media', name: 'Trim Video', icon: 'scissors',
+  desc: 'Cut a video down to the part you want and save it as MP4 or WebM.', kw: 'cut clip shorten trim video start end',
+  mount(root, T) {
+    let pv, st, en;
+    UI.fileTool(root, T, {
+      accept: VIDEO_ACCEPT, action: 'Trim video', actionIcon: 'scissors', sample: () => Samples.video(),
+      main(extra) { pv = videoPreview(extra); },
+      async onFiles(files) { await pv.load(files[0]); if (files[0]) { st.value = 0; en.value = (isFinite(pv.v.duration) ? pv.v.duration : 4).toFixed(1); } },
+      options(box) {
+        st = UI.num('st', 0, { min: 0, step: .1 }); en = UI.num('en', 4, { min: 0, step: .1 });
+        const setSt = UI.btn('Start here', { kind: 'ghost', small: true, icon: 'flag', onClick: () => { st.value = pv.v.currentTime.toFixed(1); } });
+        const setEn = UI.btn('End here', { kind: 'ghost', small: true, icon: 'flag', onClick: () => { en.value = pv.v.currentTime.toFixed(1); } });
+        box.append(h('div', { class: 'split' }, UI.field('Start (s)', st), UI.field('End (s)', en)), h('div', { class: 'row' }, setSt, setEn), h('p', { class: 'hint' }, 'Play the preview and tap "Start here" and "End here" to mark the part to keep.'));
+        const enc = videoEncodeOptions(box);
+        return () => Object.assign(enc(), { start: Math.max(0, +st.value || 0), end: +en.value || 0 });
+      },
+      async run({ files, opts, progress, out }) {
+        if (opts.end && opts.end <= opts.start) throw new Error('The end time must be after the start time.');
+        const r = await reencodeVideo(files[0], opts, progress);
+        out.add({ name: `${baseName(files[0].name)}-trimmed.${r.ext}`, blob: r.blob, note: `${fmtTime(opts.start)} → ${fmtTime(opts.end)}` });
       },
     });
   },

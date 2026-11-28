@@ -1,4 +1,4 @@
-/* Filesmith core: DOM helpers, icons, lazy engines, UI kit, saving, encoders, samples. */
+/* DocStock core: DOM helpers, icons, lazy engines, UI kit, saving, encoders, samples. */
 'use strict';
 
 const FS = window.FS = { tools: [], cur: null, pending: null, ctr: 0 };
@@ -8,7 +8,8 @@ const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platfo
 const MAX_PX = IS_IOS ? 16e6 : IS_TOUCH ? 36e6 : 100e6;
 
 const CATS = [
-  { id: 'pdf', name: 'PDF', title: 'PDF tools', blurb: 'Merge, split, compress, sign, number and convert PDF documents.' },
+  { id: 'pdf', name: 'PDF', title: 'PDF tools', blurb: 'Merge, split, compress, protect, unlock, sign, fill and convert PDF documents.' },
+  { id: 'hindi', name: 'हिंदी', title: 'Hindi & Indian languages', blurb: 'Type in Hindi, read Hindi scans with OCR, write amounts in words, and make Hindi PDFs, forms and watermarks. Bengali, Tamil, Telugu and other Indian scripts work too.' },
   { id: 'image', name: 'Image', title: 'Image tools', blurb: 'Convert, compress, resize, crop and edit photos and graphics.' },
   { id: 'media', name: 'Audio & Video', title: 'Audio & video', blurb: 'Convert audio, cut ringtones, make GIFs and pull frames or sound from video.' },
   { id: 'convert', name: 'Converters', title: 'File converters', blurb: 'Move data and documents between CSV, Excel, JSON, YAML, XML, Markdown, Word and ZIP.' },
@@ -143,6 +144,9 @@ const IC = {
   pause: 'M7 4h4v16H7z M13 4h4v16h-4z',
   reset: 'M3 12a9 9 0 1 0 3-6.7L3 8 M3 3v5h5',
   flag: 'M5 21V4 M5 4h11l-2 4 2 4H5',
+  unlock: 'M5 11h14v10H5z M8 11V7a4 4 0 0 1 7.7-1.5',
+  form: 'M6 3h12v18H6z M9 8h6 M9 12h6 M9 16h3',
+  install: 'M12 3v12 M7 10l5 5 5-5 M5 21h14',
   star: 'M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z',
 };
 function ic(name, size = 20, sw = 1.8) {
@@ -186,19 +190,25 @@ const LIBS = {
   heic: { name: 'HEIC decoder', url: JSD + 'heic2any@0.0.4/dist/heic2any.min.js', g: 'heic2any' },
   barcode: { name: 'barcode', url: CDN + 'jsbarcode/3.11.5/JsBarcode.all.min.js', g: 'JsBarcode' },
   md5: { name: 'MD5', url: CDN + 'spark-md5/3.0.2/spark-md5.min.js', g: 'SparkMD5' },
+  regen: { name: 'script helper', url: JSD + 'regenerator-runtime@0.14.1/runtime.js', g: 'regeneratorRuntime' },
+  fontkit: { name: 'font', url: JSD + '@pdf-lib/fontkit@1.1.1/dist/fontkit.umd.min.js', g: 'fontkit', deps: ['regen'] },
+  tesseract: { name: 'OCR', url: JSD + 'tesseract.js@5.1.1/dist/tesseract.min.js', g: 'Tesseract' },
+  zipjs: { name: 'encrypted ZIP', url: JSD + '@zip.js/zip.js@2.7.52/dist/zip-full.min.js', g: 'zip', init: () => zip.configure({ useWebWorkers: false }) },
+  pako: { name: 'deflate', url: JSD + 'pako@2.1.0/dist/pako.min.js', g: 'pako' },
+  utif: { name: 'TIFF', url: JSD + 'utif@3.1.0/UTIF.js', g: 'UTIF', deps: ['pako'] },
 };
 const libCache = {};
 function loadOne(n) {
   if (libCache[n]) return libCache[n];
   const L = LIBS[n];
-  return (libCache[n] = new Promise((res, rej) => {
+  return (libCache[n] = Promise.all((L.deps || []).map(loadOne)).then(() => new Promise((res, rej) => {
     if (window[L.g]) { L.init && L.init(); return res(window[L.g]); }
     const s = document.createElement('script');
     s.src = L.url; s.async = true;
     s.onload = () => { if (!window[L.g]) { delete libCache[n]; return rej(new Error(`The ${L.name} engine loaded but did not start.`)); } L.init && L.init(); res(window[L.g]); };
     s.onerror = () => { delete libCache[n]; s.remove(); rej(new Error(`Couldn't load the ${L.name} engine. Check your internet connection and try again.`)); };
     document.head.append(s);
-  }));
+  })));
 }
 function lib(...names) { return Promise.all(names.map(loadOne)).then(r => names.length === 1 ? r[0] : r); }
 function preload(...names) { names.forEach(n => loadOne(n).catch(() => {})); }
@@ -221,6 +231,7 @@ function errMsg(e) {
 
 /* ── Saving files ────────────────────────────────── */
 async function saveBlob(blob, filename) {
+  if (window.__hostSave) return window.__hostSave(blob, filename);
   const url = URL.createObjectURL(blob);
   const a = h('a', { href: url, download: filename, css: 'display:none' });
   document.body.append(a); a.click(); a.remove();
@@ -533,10 +544,33 @@ UI.io = function (root, T, cfg) {
 };
 
 /* ── PDF helpers ─────────────────────────────────── */
-async function pdfjsDoc(fileOrBytes) {
+const pdfPasswords = new WeakMap();
+function askPassword(name, wrong) {
+  return new Promise((resolve, reject) => {
+    const inp = h('input', { type: 'password', class: 'inp', id: 'app-pdfpass', autocomplete: 'off', placeholder: 'Password', 'aria-label': 'PDF password' });
+    const done = (v, err) => { bg.remove(); err ? reject(err) : resolve(v); };
+    const bg = h('div', { class: 'palette-bg', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'PDF password' },
+      h('form', { class: 'palette modal', onsubmit: e => { e.preventDefault(); done(inp.value); } },
+        h('div', { class: 'row', css: 'gap:12px;flex-wrap:nowrap' }, h('span', { class: 'ico', css: '--cat:var(--c-pdf);width:40px;height:40px' }, ic('lock', 20)), h('div', { css: 'min-width:0' }, h('b', null, 'Password needed'), h('div', { class: 'hint', css: 'word-break:break-word' }, `${name} is protected. Enter its password to open it here.`))),
+        wrong && h('div', { class: 'err-box' }, 'That password didn\'t work. Try again.'), inp,
+        h('div', { class: 'row end' }, h('button', { type: 'button', class: 'btn btn-ghost', onclick: () => done(null, new Error('Cancelled: this PDF needs its password to open.')) }, 'Cancel'), h('button', { type: 'submit', class: 'btn btn-primary' }, 'Open'))));
+    document.body.append(bg); setTimeout(() => inp.focus(), 40);
+  });
+}
+async function pdfjsDoc(fileOrBytes, o = {}) {
   const pdfjs = await lib('pdfjs');
-  const data = fileOrBytes instanceof Blob ? new Uint8Array(await fileOrBytes.arrayBuffer()) : new Uint8Array(fileOrBytes);
-  return pdfjs.getDocument({ data, isEvalSupported: false }).promise;
+  const isFile = fileOrBytes instanceof Blob;
+  const buf = isFile ? await fileOrBytes.arrayBuffer() : fileOrBytes;
+  let password = isFile ? pdfPasswords.get(fileOrBytes) : o.password;
+  for (let tries = 0; ; tries++) {
+    const data = buf instanceof ArrayBuffer ? new Uint8Array(buf.slice(0)) : new Uint8Array(buf).slice();
+    try { return await pdfjs.getDocument({ data, password, isEvalSupported: false }).promise; }
+    catch (e) {
+      if (!(e && e.name === 'PasswordException') || o.silent) throw e;
+      password = await askPassword((isFile && fileOrBytes.name) || 'This PDF', tries > 0);
+      if (isFile) pdfPasswords.set(fileOrBytes, password);
+    }
+  }
 }
 async function renderPage(pdf, n, scale, opts = {}) {
   const page = await pdf.getPage(n);
@@ -553,15 +587,16 @@ const thumbCache = new WeakMap();
 async function pdfThumb(file, box, keepMeta) {
   try {
     let c = thumbCache.get(file);
-    if (!c) { const pdf = await pdfjsDoc(file); file._info = pdf.numPages + (pdf.numPages === 1 ? ' page' : ' pages'); c = await renderPage(pdf, 1, 0.25); pdf.destroy(); thumbCache.set(file, c); const sz = !keepMeta && box.parentNode && box.parentNode.querySelector('.fsize'); if (sz) sz.textContent = fmtBytes(file.size) + ' · ' + file._info; }
+    if (!c) { const pdf = await pdfjsDoc(file, { silent: true }); file._info = pdf.numPages + (pdf.numPages === 1 ? ' page' : ' pages'); c = await renderPage(pdf, 1, 0.25); pdf.destroy(); thumbCache.set(file, c); const sz = !keepMeta && box.parentNode && box.parentNode.querySelector('.fsize'); if (sz) sz.textContent = fmtBytes(file.size) + ' · ' + file._info; }
     const cl = document.createElement('canvas'); cl.width = c.width; cl.height = c.height; cl.getContext('2d').drawImage(c, 0, 0);
     box.textContent = ''; box.append(cl);
-  } catch { /* keep the label */ }
+  } catch (e) { if (e && e.name === 'PasswordException') { box.textContent = ''; box.append(ic('lock', 18)); const sz = box.parentNode && box.parentNode.querySelector('.fsize'); if (sz) sz.textContent = fmtBytes(file.size) + ' · password-protected'; } }
 }
 async function pdfLibLoad(file) {
   const { PDFDocument } = await lib('pdflib');
   const bytes = file instanceof Blob ? await file.arrayBuffer() : file;
-  return PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+  return doc.context.trailerInfo.Encrypt ? unlockPdfDoc(bytes, file) : doc;
 }
 function pdfBlob(bytes) { return new Blob([bytes], { type: 'application/pdf' }); }
 /* "1-3, 5, 8-" → zero-based indices */
@@ -579,9 +614,18 @@ function parseRanges(str, total) {
 
 /* ── Image helpers ───────────────────────────────── */
 const isHeic = f => /image\/hei[cf]/i.test(f.type) || /\.(heic|heif)$/i.test(f.name);
+const isTiff = f => /image\/tiff/i.test(f.type) || /\.tiff?$/i.test(f.name || '');
+async function tiffToPng(file) {
+  const U = await lib('utif'); const buf = await file.arrayBuffer(); const ifds = U.decode(buf);
+  const page = ifds.find(i => i.width) || ifds[0]; U.decodeImage(buf, page);
+  const rgba = U.toRGBA8(page), c = makeCanvas(page.width, page.height);
+  c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.length), page.width, page.height), 0, 0);
+  return toBlob(c, 'image/png');
+}
 async function loadImg(file) {
   let blob = file;
-  if (isHeic(file)) { const heic2any = await lib('heic'); const r = await heic2any({ blob: file, toType: 'image/png' }); blob = Array.isArray(r) ? r[0] : r; }
+  if (isTiff(file)) blob = await tiffToPng(file);
+  else if (isHeic(file)) { const heic2any = await lib('heic'); const r = await heic2any({ blob: file, toType: 'image/png' }); blob = Array.isArray(r) ? r[0] : r; }
   const url = objURL(blob);
   const img = new Image(); img.decoding = 'async'; img.src = url;
   try { await img.decode(); } catch { throw new Error(`Couldn't read ${file.name || 'that image'}. It may be damaged or in a format this browser can't open.`); }
@@ -604,11 +648,12 @@ function resizeCanvas(src, w, h, bg) {
   while (cw / 2 > w && ch / 2 > h) { cw = Math.round(cw / 2); ch = Math.round(ch / 2); cur = drawToCanvas(cur, cw, ch); }
   return drawToCanvas(cur, w, h, bg);
 }
-const MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', bmp: 'image/bmp', ico: 'image/x-icon', gif: 'image/gif', avif: 'image/avif' };
+const MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', bmp: 'image/bmp', ico: 'image/x-icon', gif: 'image/gif', avif: 'image/avif', tif: 'image/tiff', tiff: 'image/tiff' };
 function toBlob(canvas, type, q) { return new Promise((res, rej) => canvas.toBlob(b => b ? res(b) : rej(new Error('This browser could not encode that format.')), type, q)); }
 async function encodeCanvas(canvas, fmt, q = 0.9) {
   fmt = fmt === 'jpeg' ? 'jpg' : fmt;
   if (fmt === 'bmp') return Enc.bmp(canvas);
+  if (fmt === 'tiff' || fmt === 'tif') return Enc.tiff(canvas);
   if (fmt === 'ico') { const s = Math.min(256, Math.max(canvas.width, canvas.height)); return Enc.ico([fitSquare(canvas, s)]); }
   if (fmt === 'gif') { const d = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height); return Enc.gif([{ data: d.data, delay: 0 }], canvas.width, canvas.height); }
   if (fmt === 'jpg') { const c = makeCanvas(canvas.width, canvas.height); const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(canvas, 0, 0); canvas = c; }
@@ -625,6 +670,7 @@ function fitSquare(src, s) {
 
 /* ── Encoders ────────────────────────────────────── */
 const Enc = {
+  async tiff(canvas) { const U = await lib('utif'); const d = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data; return new Blob([U.encodeImage(d.buffer.slice(0), canvas.width, canvas.height)], { type: 'image/tiff' }); },
   bmp(canvas) {
     const w = canvas.width, hgt = canvas.height;
     const d = canvas.getContext('2d').getImageData(0, 0, w, hgt).data;
@@ -718,7 +764,8 @@ const Enc = {
     const idx = new Uint8Array(w * hgt);
     for (let fi = 0; fi < frames.length; fi++) {
       const d = frames[fi].data;
-      for (let i = 0, p = 0; p < idx.length; i += 4, p++) idx[p] = (trans >= 0 && d[i + 3] < 128) ? trans : nearest(d[i], d[i + 1], d[i + 2]);
+      if (o.dither) fsDither(d, w, hgt, pal, nearest, trans, idx);
+      else for (let i = 0, p = 0; p < idx.length; i += 4, p++) idx[p] = (trans >= 0 && d[i + 3] < 128) ? trans : nearest(d[i], d[i + 1], d[i + 2]);
       bw.u8(0x21); bw.u8(0xF9); bw.u8(4); bw.u8(((trans >= 0 ? 2 : 1) << 2) | (trans >= 0 ? 1 : 0)); bw.u16(Math.round((frames[fi].delay || 0) / 10)); bw.u8(trans >= 0 ? trans : 0); bw.u8(0);
       bw.u8(0x2C); bw.u16(0); bw.u16(0); bw.u16(w); bw.u16(hgt); bw.u8(0);
       lzwEncode(idx, 8, bw);
@@ -729,6 +776,25 @@ const Enc = {
     return new Blob([bw.bytes()], { type: 'image/gif' });
   },
 };
+/* Floyd–Steinberg error diffusion onto a fixed palette (softens GIF banding). */
+function fsDither(d, w, hgt, pal, nearest, trans, out, K = .75) {
+  let cur = new Float32Array((w + 2) * 3), nxt = new Float32Array((w + 2) * 3);
+  for (let y = 0; y < hgt; y++) {
+    nxt.fill(0);
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4, p = y * w + x, e = (x + 1) * 3;
+      if (trans >= 0 && d[i + 3] < 128) { out[p] = trans; continue; }
+      const r = clamp(d[i] + cur[e], 0, 255) | 0, g = clamp(d[i + 1] + cur[e + 1], 0, 255) | 0, b = clamp(d[i + 2] + cur[e + 2], 0, 255) | 0;
+      const ci = nearest(r, g, b); out[p] = ci; const q = pal[ci];
+      const er = (r - q[0]) * K, eg = (g - q[1]) * K, eb = (b - q[2]) * K;
+      cur[e + 3] += er * .4375; cur[e + 4] += eg * .4375; cur[e + 5] += eb * .4375;
+      nxt[e - 3] += er * .1875; nxt[e - 2] += eg * .1875; nxt[e - 1] += eb * .1875;
+      nxt[e] += er * .3125; nxt[e + 1] += eg * .3125; nxt[e + 2] += eb * .3125;
+      nxt[e + 3] += er * .0625; nxt[e + 4] += eg * .0625; nxt[e + 5] += eb * .0625;
+    }
+    [cur, nxt] = [nxt, cur];
+  }
+}
 class ByteW {
   constructor() { this.buf = new Uint8Array(1 << 16); this.n = 0; }
   grow(k) { if (this.n + k > this.buf.length) { let s = this.buf.length * 2; while (s < this.n + k) s *= 2; const b = new Uint8Array(s); b.set(this.buf); this.buf = b; } }
@@ -856,58 +922,164 @@ function flatten(obj, pre = '', out = {}) {
 }
 function autoType(v) { if (v === '') return ''; if (/^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(v) && !/^0\d/.test(v)) return Number(v); if (v === 'true') return true; if (v === 'false') return false; if (v === 'null') return null; return v; }
 
+/* ── Indian scripts: real, selectable text in generated PDFs ── */
+const SCRIPTS = [
+  { id: 'deva', re: /[ऀ-ॿ꣠-ꣿ₹]/, pkg: 'devanagari', file: 'NotoSansDevanagari' },
+  { id: 'beng', re: /[ঀ-৿]/, pkg: 'bengali', file: 'NotoSansBengali' },
+  { id: 'guru', re: /[਀-੿]/, pkg: 'gurmukhi', file: 'NotoSansGurmukhi' },
+  { id: 'gujr', re: /[઀-૿]/, pkg: 'gujarati', file: 'NotoSansGujarati' },
+  { id: 'orya', re: /[଀-୿]/, pkg: 'oriya', file: 'NotoSansOriya' },
+  { id: 'taml', re: /[஀-௿]/, pkg: 'tamil', file: 'NotoSansTamil' },
+  { id: 'telu', re: /[ఀ-౿]/, pkg: 'telugu', file: 'NotoSansTelugu' },
+  { id: 'knda', re: /[ಀ-೿]/, pkg: 'kannada', file: 'NotoSansKannada' },
+  { id: 'mlym', re: /[ഀ-ൿ]/, pkg: 'malayalam', file: 'NotoSansMalayalam' },
+];
+const scriptOf = ch => SCRIPTS.find(s => s.re.test(ch)) || null;
+const hasIndic = t => SCRIPTS.some(s => s.re.test(t));
+const indicFontCache = {};
+function indicFontBytes(sc, bold) {
+  const w = bold ? '700Bold' : '400Regular', k = sc.id + w;
+  return indicFontCache[k] || (indicFontCache[k] = fetch(`${JSD}@expo-google-fonts/noto-sans-${sc.pkg}@0.4.1/${w}/${sc.file}_${w}.ttf`)
+    .then(r => { if (!r.ok) throw new Error(); return r.arrayBuffer(); })
+    .catch(() => { delete indicFontCache[k]; throw new Error('Couldn\'t download the font for this language. Check your internet connection.'); }));
+}
+/* Text helper for pdf-lib: splits text into runs (Latin → standard font, Indian scripts → Noto), measures and draws. */
+async function pdfTextKit(doc, family = 'sans') {
+  const PL = await lib('pdflib');
+  const STD = { sans: ['Helvetica', 'HelveticaBold'], serif: ['TimesRoman', 'TimesRomanBold'], mono: ['Courier', 'CourierBold'] }[family] || ['Helvetica', 'HelveticaBold'];
+  const fonts = { L0: await doc.embedFont(PL.StandardFonts[STD[0]]), L1: await doc.embedFont(PL.StandardFonts[STD[1]]) };
+  const winCache = new Map();
+  const winAnsi = ch => { let v = winCache.get(ch); if (v === undefined) { try { fonts.L0.encodeText(ch); v = true; } catch { v = false; } winCache.set(ch, v); } return v; };
+  const keyOf = ch => { const sc = scriptOf(ch); return sc ? sc.id : winAnsi(ch) ? 'L' : 'X'; };
+  async function prepare(text, withBold = true) {
+    const ids = new Set(); for (const ch of text) { const k = keyOf(ch); if (k !== 'L') ids.add(k === 'X' ? 'deva' : k); }
+    if (!ids.size) return;
+    await lib('fontkit'); if (!doc.__fk) { doc.registerFontkit(fontkit); doc.__fk = true; }
+    for (const id of ids) { const sc = SCRIPTS.find(s => s.id === id); for (const b of withBold ? [0, 1] : [0]) if (!fonts[id + b]) fonts[id + b] = await doc.embedFont(await indicFontBytes(sc, !!b), { subset: true }); }
+  }
+  const covered = text => { for (const ch of text) if (keyOf(ch) === 'X' && !/\s/.test(ch)) { const f = fonts.deva0; if (!f || !f.embedder.font.hasGlyphForCodePoint(ch.codePointAt(0))) return false; } return true; };
+  function runs(text, bold) {
+    const out = []; let cur = null; const b = bold ? 1 : 0;
+    for (const ch of text) {
+      let k = keyOf(ch); if (k === 'X') k = 'deva';
+      if (cur && (/\s/.test(ch) || (k === 'L' && cur.k !== 'L' && /[\d.,:;!?()'"\-–—/%]/.test(ch) && fonts[cur.k + '0'] && fonts[cur.k + '0'].embedder.font.hasGlyphForCodePoint(ch.codePointAt(0))))) k = cur.k;
+      if (cur && cur.k === k) cur.t += ch; else out.push(cur = { k, t: ch });
+    }
+    for (const r of out) r.font = r.k === 'L' ? fonts['L' + b] : (fonts[r.k + b] || fonts[r.k + '0']);
+    return out;
+  }
+  const width = (text, size, bold) => runs(text, bold).reduce((w, r) => w + r.font.widthOfTextAtSize(r.t, size), 0);
+  function draw(page, text, o) {
+    const { x, y, size, bold, color, opacity, rotate = 0 } = o;
+    const rs = runs(text, bold), indic = rs.some(r => r.k !== 'L');
+    if (indic) page.pushOperators(PL.PDFOperator.of('BDC', [PL.PDFName.of('Span'), doc.context.obj({ ActualText: PL.PDFHexString.fromText(text) })]));
+    const rad = rotate * Math.PI / 180, c = Math.cos(rad), s = Math.sin(rad); let cx = x, cy = y, total = 0;
+    for (const r of rs) { page.drawText(r.t, { x: cx, y: cy, size, font: r.font, color, opacity, rotate: PL.degrees(rotate) }); const w = r.font.widthOfTextAtSize(r.t, size); cx += w * c; cy += w * s; total += w; }
+    if (indic) page.pushOperators(PL.PDFOperator.of('EMC', []));
+    return total;
+  }
+  return { prepare, covered, runs, width, draw, fonts };
+}
+/* Text pulled from PDFs comes out in visual order for Hindi: put ि back after its consonant and drop stray spaces. */
+function fixIndicExtraction(t) {
+  if (!/[ऀ-ॿ]/.test(t)) return t;
+  const C = '[\\u0915-\\u0939\\u0958-\\u095F]\\u093C?';
+  return t.replace(/् (?=[क-हक़-य़])/g, '्')
+    .replace(/ (?=[ाी-्ँ-ःॢॣ])/g, '')
+    .replace(new RegExp(`\\u093F((?:${C}\\u094D)*${C})`, 'g'), '$1ि');
+}
+async function embedImageAny(doc, src) {
+  try {
+    let bytes;
+    if (typeof src === 'string' && src.startsWith('data:')) bytes = Uint8Array.from(atob(src.slice(src.indexOf(',') + 1)), c => c.charCodeAt(0));
+    else bytes = new Uint8Array(await (src instanceof Blob ? src : await (await fetch(src)).blob()).arrayBuffer());
+    if (bytes[0] === 0xFF && bytes[1] === 0xD8) return await doc.embedJpg(bytes);
+    if (bytes[0] === 0x89 && bytes[1] === 0x50) return await doc.embedPng(bytes);
+    const img = await loadImg(new Blob([bytes])); const { w, h } = imgSize(img);
+    return await doc.embedPng(await (await toBlob(drawToCanvas(img, w, h), 'image/png')).arrayBuffer());
+  } catch { return null; }
+}
+
 /* ── Text-to-PDF layout engine ───────────────────── */
-/* blocks: [{t:'h1'|'h2'|'h3'|'p'|'li'|'code'|'quote'|'hr'|'pb', text}] */
+/* blocks: [{t:'h1'|'h2'|'h3'|'p'|'li'|'code'|'quote'|'hr'|'pb'|'img'|'table', text, src, rows, head}] */
 async function blocksToPdf(blocks, o = {}) {
   const PL = await lib('pdflib');
   const size = { a4: [595.28, 841.89], letter: [612, 792], legal: [612, 1008] }[o.page || 'a4'];
   const [pw, ph] = o.landscape ? [size[1], size[0]] : size;
   const m = (o.margin ?? 20) * 2.835, base = o.fontSize || 11;
-  const all = blocks.map(b => b.text || '').join('\n');
   const doc = await PL.PDFDocument.create();
-  doc.setCreator('Filesmith'); doc.setProducer('Filesmith'); if (o.title) doc.setTitle(o.title);
-  const fam = { sans: ['Helvetica', 'HelveticaBold'], serif: ['TimesRoman', 'TimesRomanBold'], mono: ['Courier', 'CourierBold'] }[o.font || 'sans'];
-  const reg = await doc.embedFont(PL.StandardFonts[fam[0]]), bold = await doc.embedFont(PL.StandardFonts[fam[1]]), mono = await doc.embedFont(PL.StandardFonts.Courier);
-  let winAnsi = true; try { reg.encodeText(all.replace(/[\n\t]/g, ' ')); } catch { winAnsi = false; }
+  doc.setCreator('DocStock'); doc.setProducer('DocStock'); if (o.title) doc.setTitle(o.title);
+  const all = blocks.map(b => b.text || (b.rows ? b.rows.flat().join(' ') : '')).join('\n');
+  let kit = null;
+  try { kit = await pdfTextKit(doc, o.font || 'sans'); await kit.prepare(all); if (!kit.covered(all)) kit = null; } catch { kit = null; }
   const style = b => ({ h1: [base * 2, true], h2: [base * 1.55, true], h3: [base * 1.25, true], code: [base * .9, false], quote: [base, false] }[b.t] || [base, false]);
-  if (winAnsi) {
+  if (kit) {
+    const mono = await doc.embedFont(PL.StandardFonts.Courier);
+    const monoOk = t => { try { mono.encodeText(t.replace(/[\n\t]/g, ' ')); return true; } catch { return false; } };
+    const ink = PL.rgb(.07, .09, .12), grey = PL.rgb(.35, .35, .35), line = PL.rgb(.75, .77, .8);
     let page = doc.addPage([pw, ph]), y = ph - m;
     const newPage = () => { page = doc.addPage([pw, ph]); y = ph - m; };
+    const ensure = hgt => { if (y - hgt < m && y < ph - m) newPage(); };
     for (const b of blocks) {
       if (b.t === 'pb') { newPage(); continue; }
-      if (b.t === 'hr') { if (y - 14 < m) newPage(); y -= 8; page.drawLine({ start: { x: m, y }, end: { x: pw - m, y }, thickness: .6, color: PL.rgb(.7, .7, .7) }); y -= 10; continue; }
-      const [sz, isB] = style(b), font = b.t === 'code' ? mono : isB ? bold : reg, lh = sz * 1.38;
-      const indent = b.t === 'li' ? 14 : b.t === 'quote' ? 12 : 0;
-      const maxW = pw - 2 * m - indent;
-      const lines = wrapLines(b.text || '', t => font.widthOfTextAtSize(t, sz), maxW);
+      if (b.t === 'hr') { ensure(18); y -= 8; page.drawLine({ start: { x: m, y }, end: { x: pw - m, y }, thickness: .6, color: line }); y -= 10; continue; }
+      if (b.t === 'img') {
+        const img = await embedImageAny(doc, b.src); if (!img) continue;
+        let w = Math.min(pw - 2 * m, img.width * .75), hh = w * img.height / img.width;
+        if (hh > ph - 2 * m) { hh = ph - 2 * m; w = hh * img.width / img.height; }
+        ensure(hh + 8); y -= hh; page.drawImage(img, { x: m, y, width: w, height: hh }); y -= 10; continue;
+      }
+      if (b.t === 'table') {
+        const sz = base * .92, pad = 4, cols = Math.max(1, ...b.rows.map(r => r.length)), cw = (pw - 2 * m) / cols;
+        b.rows.forEach((row, ri) => {
+          const bold = ri === 0 && b.head;
+          const cells = Array.from({ length: cols }, (_, ci) => wrapLines(String(row[ci] ?? ''), t => kit.width(t, sz, bold), cw - 2 * pad));
+          const rh = Math.max(...cells.map(c => c.length)) * sz * 1.32 + 2 * pad;
+          ensure(rh);
+          cells.forEach((cl, ci) => {
+            const x = m + ci * cw;
+            page.drawRectangle({ x, y: y - rh, width: cw, height: rh, borderColor: line, borderWidth: .6, color: bold ? PL.rgb(.95, .96, .97) : undefined });
+            cl.forEach((ln, li) => kit.draw(page, ln, { x: x + pad, y: y - pad - (li + 1) * sz * 1.32 + sz * .32, size: sz, bold, color: ink }));
+          });
+          y -= rh;
+        });
+        y -= 10; continue;
+      }
+      const [sz, isB] = style(b), lh = sz * 1.42;
+      const indent = b.t === 'li' ? 14 : b.t === 'quote' ? 12 : 0, maxW = pw - 2 * m - indent;
+      const useMono = b.t === 'code' && monoOk(b.text || '');
+      const measure = useMono ? t => mono.widthOfTextAtSize(t, sz) : t => kit.width(t, sz, isB);
+      const lines = wrapLines(b.text || '', measure, maxW);
       if (/^h/.test(b.t)) y -= sz * .5;
       lines.forEach((ln, i) => {
-        if (y - lh < m) newPage();
-        y -= lh;
-        if (b.t === 'li' && i === 0 && !b.num) page.drawText('•', { x: m + 3, y: y + sz * .25, size: sz, font: reg });
-        if (b.t === 'quote') page.drawRectangle({ x: m, y: y - sz * .3, width: 2.5, height: lh, color: PL.rgb(.75, .75, .75) });
-        page.drawText(ln, { x: m + indent, y: y + sz * .25, size: sz, font, color: b.t === 'quote' ? PL.rgb(.35, .35, .35) : PL.rgb(.07, .09, .12) });
+        ensure(lh); y -= lh;
+        if (b.t === 'li' && i === 0 && !b.num) kit.draw(page, '•', { x: m + 3, y: y + sz * .25, size: sz, color: ink });
+        if (b.t === 'quote') page.drawRectangle({ x: m, y: y - sz * .3, width: 2.5, height: lh, color: line });
+        if (useMono) page.drawText(ln, { x: m + indent, y: y + sz * .25, size: sz, font: mono, color: ink });
+        else kit.draw(page, ln, { x: m + indent, y: y + sz * .25, size: sz, bold: isB, color: b.t === 'quote' ? grey : ink });
       });
       y -= b.t === 'li' ? sz * .15 : sz * .6;
     }
     return doc.save();
   }
-  // Non-Latin text: lay out on canvas with system fonts, embed pages as images.
+  // Other scripts (Chinese, Arabic…) or offline: lay out on canvas with system fonts and embed pages as images.
   const S = 2.2, cw = Math.round(pw * S), chh = Math.round(ph * S);
-  const famCss = { sans: 'system-ui, "Noto Sans", "Segoe UI", sans-serif', serif: 'Georgia, "Noto Serif", serif', mono: 'ui-monospace, Menlo, monospace' }[o.font || 'sans'];
+  const famCss = { sans: '"Noto Sans Devanagari", system-ui, "Noto Sans", "Segoe UI", sans-serif', serif: 'Georgia, "Noto Serif", serif', mono: 'ui-monospace, Menlo, monospace' }[o.font || 'sans'];
   const pages = []; let c, x, y;
   const newPage = () => { c = makeCanvas(cw, chh); x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, cw, chh); x.textBaseline = 'alphabetic'; pages.push(c); y = m * S; };
   newPage();
-  for (const b of blocks) {
+  for (const b0 of blocks) {
+    const b = b0.t === 'table' ? { t: 'p', text: b0.rows.map(r => r.join('   |   ')).join('\n') } : b0;
     if (b.t === 'pb') { newPage(); continue; }
     if (b.t === 'hr') { y += 8 * S; x.fillStyle = '#bbb'; x.fillRect(m * S, y, cw - 2 * m * S, 1.2); y += 10 * S; continue; }
+    if (b.t === 'img') { try { const im = await loadImg(typeof b.src === 'string' ? await (await fetch(b.src)).blob() : b.src); const s = imgSize(im); let w = Math.min(cw - 2 * m * S, s.w * .75 * S), hh = w * s.h / s.w; if (y + hh > chh - m * S) newPage(); x.drawImage(im, m * S, y, w, hh); y += hh + 10 * S; } catch { } continue; }
     const [sz, isB] = style(b); const px = sz * S, lh = px * 1.4;
-    x.font = `${isB ? 700 : 400} ${px}px ${b.t === 'code' ? 'ui-monospace, Menlo, monospace' : famCss}`;
+    const font = `${isB ? 700 : 400} ${px}px ${b.t === 'code' ? 'ui-monospace, Menlo, monospace' : famCss}`; x.font = font;
     const indent = (b.t === 'li' ? 14 : b.t === 'quote' ? 12 : 0) * S;
     const lines = wrapLines(b.text || '', t => x.measureText(t).width, cw - 2 * m * S - indent);
     if (/^h/.test(b.t)) y += px * .5;
     for (let i = 0; i < lines.length; i++) {
-      if (y + lh > chh - m * S) { newPage(); x.font = `${isB ? 700 : 400} ${px}px ${famCss}`; }
+      if (y + lh > chh - m * S) { newPage(); x.font = font; }
       y += lh; x.fillStyle = b.t === 'quote' ? '#555' : '#12171e';
       if (b.t === 'li' && i === 0 && !b.num) x.fillText('•', m * S + 3 * S, y - px * .25);
       x.fillText(lines[i], m * S + indent, y - px * .25);
@@ -917,6 +1089,41 @@ async function blocksToPdf(blocks, o = {}) {
   for (const pc of pages) { const jpg = await (await toBlob(pc, 'image/jpeg', .9)).arrayBuffer(); const img = await doc.embedJpg(jpg); doc.addPage([pw, ph]).drawImage(img, { x: 0, y: 0, width: pw, height: ph }); }
   return doc.save();
 }
+
+/* ── OCR (Tesseract) ─────────────────────────────── */
+const OCR_LANGS = [['hin', 'हिंदी Hindi'], ['eng', 'English'], ['ben', 'বাংলা Bengali'], ['mar', 'मराठी Marathi'], ['guj', 'ગુજરાતી Gujarati'], ['pan', 'ਪੰਜਾਬੀ Punjabi'], ['tam', 'தமிழ் Tamil'], ['tel', 'తెలుగు Telugu'], ['kan', 'ಕನ್ನಡ Kannada'], ['mal', 'മലയാളം Malayalam'], ['ori', 'ଓଡ଼ିଆ Odia'], ['urd', 'اردو Urdu'], ['nep', 'नेपाली Nepali'], ['san', 'संस्कृतम् Sanskrit']];
+let ocrState = null;
+async function ocrWorker(langs, onLog) {
+  const T = await lib('tesseract'); const key = langs.join('+');
+  if (!ocrState || ocrState.key !== key) {
+    if (ocrState) { try { await ocrState.w.terminate(); } catch { } ocrState = null; }
+    const st = { key, log: onLog };
+    try { st.w = await T.createWorker(langs, 1, { logger: m => st.log && st.log(m) }); }
+    catch { throw new Error('Couldn\'t download the OCR engine or language data. Check your internet connection and try again.'); }
+    ocrState = st;
+  }
+  ocrState.log = onLog; return ocrState.w;
+}
+function ocrLogText(m) { return ({ 'loading tesseract core': 'Loading OCR engine', 'initializing tesseract': 'Starting OCR', 'loading language traineddata': 'Downloading language data (first time only)', 'initializing api': 'Starting OCR', 'recognizing text': 'Reading text' })[m.status] || m.status; }
+UI.langPicker = function (k, def = ['hin', 'eng']) {
+  const sel = new Set(def);
+  const wrap = h('div', { class: 'lang-pick', id: pid(k), role: 'group' });
+  OCR_LANGS.forEach(([code, label]) => {
+    const b = h('button', { type: 'button', class: 'chip', 'aria-pressed': String(sel.has(code)), onclick: () => { if (sel.has(code)) { if (sel.size > 1) sel.delete(code); } else sel.add(code); b.setAttribute('aria-pressed', String(sel.has(code))); wrap.dispatchEvent(new Event('change', { bubbles: true })); } }, label);
+    wrap.append(b);
+  });
+  Object.defineProperty(wrap, 'value', { get: () => OCR_LANGS.map(l => l[0]).filter(c => sel.has(c)) });
+  return wrap;
+};
+/* Recognise one image (canvas or blob). Returns { text, lines: [{text, bbox}] }. */
+async function ocrImage(src, langs, onP) {
+  const w = await ocrWorker(langs, m => onP && onP(m));
+  const { data } = await w.recognize(src, {}, { text: true, blocks: true });
+  const lines = [];
+  for (const bl of data.blocks || []) for (const p of bl.paragraphs || []) for (const l of p.lines || []) if (l.text.trim()) lines.push({ text: l.text.replace(/\s+$/, ''), bbox: l.bbox });
+  return { text: (data.text || '').replace(/\n{3,}/g, '\n\n').trim(), lines };
+}
+
 function wrapLines(text, measure, maxW) {
   const out = [];
   for (const para of String(text).replace(/\t/g, '    ').split('\n')) {
@@ -955,7 +1162,7 @@ async function makeDocx(paras) {
 
 /* ── Sample files (clearly named as samples) ─────── */
 const Samples = {
-  async pdf(pages = 4) {
+  async pdf(pages = 4, photo = false) {
     const PL = await lib('pdflib');
     const doc = await PL.PDFDocument.create();
     const f = await doc.embedFont(PL.StandardFonts.Helvetica), fb = await doc.embedFont(PL.StandardFonts.HelveticaBold);
@@ -971,6 +1178,7 @@ const Samples = {
       p.drawRectangle({ x: 48, y: 420, width: 499, height: 120, borderColor: PL.rgb(.8, .82, .85), borderWidth: 1, color: PL.rgb(.97, .97, .98) });
       p.drawText('Checklist: anchors OK · labels OK · lighting needs review', { x: 62, y: 476, size: 12, font: f, color: PL.rgb(.3, .32, .36) });
       p.drawText(`Page ${i + 1} of ${pages}`, { x: 48, y: 40, size: 10, font: f, color: PL.rgb(.5, .52, .56) });
+      if (photo) { const jpg = await doc.embedJpg(await (await toBlob(Samples.landscapeCanvas(1800, 1200, i * 50), 'image/jpeg', .97)).arrayBuffer()); p.drawImage(jpg, { x: 48, y: 70, width: 499, height: 333 }); }
     }
     return new File([await doc.save()], 'sample-field-report.pdf', { type: 'application/pdf' });
   },
@@ -1017,13 +1225,44 @@ const Samples = {
     const type = (rec.mimeType || 'video/webm').split(';')[0];
     return new File(chunks, 'sample-clip.' + (type.includes('mp4') ? 'mp4' : 'webm'), { type });
   },
+  async formPdf() {
+    const PL = await lib('pdflib'); const doc = await PL.PDFDocument.create(); const p = doc.addPage([595.28, 841.89]);
+    const f = await doc.embedFont(PL.StandardFonts.Helvetica), fb = await doc.embedFont(PL.StandardFonts.HelveticaBold), form = doc.getForm();
+    p.drawRectangle({ x: 0, y: 770, width: 595.28, height: 72, color: PL.rgb(.31, .27, .8) });
+    p.drawText('SAMPLE APPLICATION FORM', { x: 48, y: 800, size: 20, font: fb, color: PL.rgb(1, 1, 1) });
+    const label = (t, y) => p.drawText(t, { x: 48, y, size: 11, font: f, color: PL.rgb(.25, .27, .3) });
+    const text = (name, y, h = 22) => { const t = form.createTextField(name); t.addToPage(p, { x: 200, y: y - 6, width: 340, height: h, font: f }); if (h > 22) t.enableMultiline(); return t; };
+    label('Full name', 720); text('full_name', 720); label("Father's name", 680); text('father_name', 680); label('Date of birth', 640); text('date_of_birth', 640);
+    label('City', 600); const dd = form.createDropdown('city'); dd.addOptions(['Delhi', 'Mumbai', 'Kolkata', 'Chennai', 'Bengaluru', 'Lucknow']); dd.addToPage(p, { x: 200, y: 594, width: 200, height: 22 });
+    label('Gender', 560); const rg = form.createRadioGroup('gender'); [['Female', 200], ['Male', 290], ['Other', 370]].forEach(([o, x]) => { rg.addOptionToPage(o, p, { x, y: 556, width: 14, height: 14 }); p.drawText(o, { x: x + 20, y: 559, size: 11, font: f }); });
+    label('Address', 520); text('address', 520, 60);
+    const cb = form.createCheckBox('agree'); cb.addToPage(p, { x: 48, y: 410, width: 14, height: 14 }); p.drawText('I confirm the details above are correct.', { x: 70, y: 413, size: 11, font: f });
+    return new File([await doc.save()], 'sample-application-form.pdf', { type: 'application/pdf' });
+  },
+  async scanCanvas(w = 1240, hgt = 1754, lines) {
+    try { await Promise.all([document.fonts.load('400 40px "Noto Sans Devanagari"', 'हिंदी'), document.fonts.load('700 40px "Noto Sans Devanagari"', 'हिंदी')]); } catch { }
+    const c = makeCanvas(w, hgt), x = c.getContext('2d'); x.fillStyle = '#fbfaf7'; x.fillRect(0, 0, w, hgt); x.fillStyle = '#1b1f24';
+    let y = 130;
+    for (const [t, sz, b] of lines || [['सूचना', 54, 1], ['प्रिय ग्राहक,', 36], ['आपका आवेदन संख्या 4521 सफलतापूर्वक प्राप्त हो गया है।', 36], ['कृपया अगले सात दिनों में अपने दस्तावेज़ जमा करें।', 36], ['धन्यवाद', 36], ['', 30], ['NOTICE', 48, 1], ['Dear customer,', 34], ['Your application number 4521 has been received.', 34], ['Please submit your documents within seven days.', 34]]) {
+      x.font = `${b ? 700 : 400} ${sz}px "Noto Sans Devanagari", "Instrument Sans", sans-serif`; if (t) x.fillText(t, 90, y); y += sz * 1.9;
+    }
+    x.globalAlpha = .05; for (let i = 0; i < 3000; i++) x.fillRect(Math.random() * w, Math.random() * hgt, 2, 2);
+    return c;
+  },
+  async scannedPdf() {
+    const PL = await lib('pdflib'); const doc = await PL.PDFDocument.create(); const c = await Samples.scanCanvas();
+    const img = await doc.embedJpg(await (await toBlob(c, 'image/jpeg', .85)).arrayBuffer()); doc.addPage([595.28, 841.89]).drawImage(img, { x: 0, y: 0, width: 595.28, height: 841.89 });
+    return new File([await doc.save()], 'sample-scanned-notice.pdf', { type: 'application/pdf' });
+  },
+  async scanImage() { const c = await Samples.scanCanvas(1400, 1250); return new File([await toBlob(c, 'image/png')], 'sample-hindi-notice.png', { type: 'image/png' }); },
   csv() { return new File([SAMPLE_CSV], 'sample-orders.csv', { type: 'text/csv' }); },
   json() { return new File([JSON.stringify(SAMPLE_JSON, null, 2)], 'sample-orders.json', { type: 'application/json' }); },
   async docx() {
     const JSZip = await lib('jszip');
     const xe = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
     const p = (t, style) => `<w:p>${style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ''}<w:r>${style ? '<w:rPr><w:b/><w:sz w:val="' + (style === 'Heading1' ? 40 : 30) + '"/></w:rPr>' : ''}<w:t xml:space="preserve">${xe(t)}</w:t></w:r></w:p>`;
-    const body = [p('Sample: Team offsite plan', 'Heading1'), p('This sample document shows how headings, paragraphs and lists convert.'), p('Agenda', 'Heading2'), p('Morning: product roadmap review and customer stories.'), p('Afternoon: workshop on onboarding, then a walk by the river.'), p('Logistics', 'Heading2'), p('Train leaves at 08:10 from platform 4. Lunch is booked for 22 people.')].join('');
+    const tbl = rows => `<w:tbl><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="4"/></w:tblBorders></w:tblPr>${rows.map((r, ri) => `<w:tr>${r.map(c => `<w:tc><w:p><w:r>${ri ? '' : '<w:rPr><w:b/></w:rPr>'}<w:t xml:space="preserve">${xe(c)}</w:t></w:r></w:p></w:tc>`).join('')}</w:tr>`).join('')}</w:tbl>`;
+    const body = [p('Sample: Team offsite plan', 'Heading1'), p('This sample document shows how headings, paragraphs and lists convert.'), p('Agenda', 'Heading2'), p('Morning: product roadmap review and customer stories.'), p('Afternoon: workshop on onboarding, then a walk by the river.'), p('Logistics', 'Heading2'), p('Train leaves at 08:10 from platform 4. Lunch is booked for 22 people.'), p('हिंदी में सूचना', 'Heading2'), p('सभी सदस्य सुबह नौ बजे तक स्टेशन पहुँचें। दोपहर का भोजन होटल में होगा।'), tbl([['Time', 'Session'], ['09:30', 'Roadmap review'], ['14:00', 'Onboarding workshop'], ['17:30', 'नदी किनारे सैर']])].join('');
     const z = new JSZip();
     z.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
     z.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');

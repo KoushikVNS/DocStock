@@ -1,22 +1,26 @@
 /* Text and developer tools. */
 'use strict';
-const SAMPLE_TEXT = `Filesmith keeps everyday file jobs in one place. Drop a PDF to merge or compress it, convert photos between formats, or turn a spreadsheet into JSON.
+const SAMPLE_TEXT = `DocStock keeps everyday file jobs in one place. Drop a PDF to merge or compress it, convert photos between formats, or turn a spreadsheet into JSON.
 
 Everything runs inside your browser tab, so private documents never travel to a server. That also makes most tools fast: a ten-page merge finishes in well under a second.
 
+हिंदी में लिखा पाठ भी सही गिना जाता है — शब्द, अक्षर और वाक्य। यह अनुच्छेद नमूने के लिए है।
+
 This paragraph is sample text. Replace it with your own to see live counts.`;
-const STOP = new Set('a an and are as at be but by for from has have he her his i in is it its me my of on or our she so that the their them they this to was we were what when which who will with you your not can do if no yes than then there these those into also been just more most over such only very'.split(' '));
+const STOP = new Set('a an and are as at be but by for from has have he her his i in is it its me my of on or our she so that the their them they this to was we were what when which who will with you your not can do if no yes than then there these those into also been just more most over such only very का के की है में और से को पर यह था थी थे हैं एक भी तो ही नहीं लिए गया गई किया कर हो रहा रही'.split(' '));
+const graphemeSeg = window.Intl && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+const graphemes = s => graphemeSeg ? [...graphemeSeg.segment(s)].length : [...s].length;
 
 tool({
-  id: 'word-counter', cat: 'text', name: 'Word & Character Counter', icon: 'type', pop: true,
+  id: 'word-counter', cat: 'text', name: 'Word & Character Counter', icon: 'type', pop: true, hi: true,
   desc: 'Count words, characters, sentences and reading time, with keyword density.', kw: 'count words characters letters essay length reading time',
   mount(root, T) {
     const ta = UI.textarea('txt', { value: SAMPLE_TEXT, rows: 14, spell: true, placeholder: 'Type or paste your text…' });
     const stats = h('div'), kws = h('div'), limits = h('div', { class: 'stack' });
     const upd = () => {
-      const t = ta.value, words = (t.match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu) || []);
-      const sent = (t.match(/[^.!?…]+[.!?…]+/g) || []).length || (t.trim() ? 1 : 0), paras = t.split(/\n\s*\n/).filter(p => p.trim()).length;
-      const chars = [...t].length, noSp = [...t.replace(/\s/g, '')].length, mins = words.length / 238;
+      const t = ta.value, words = (t.match(/[\p{L}\p{N}\p{M}][\p{L}\p{N}\p{M}'’-]*/gu) || []);
+      const sent = (t.match(/[^.!?…।॥]+[.!?…।॥]+/g) || []).length || (t.trim() ? 1 : 0), paras = t.split(/\n\s*\n/).filter(p => p.trim()).length;
+      const chars = graphemes(t), noSp = graphemes(t.replace(/\s/g, '')), mins = words.length / 238;
       stats.textContent = '';
       stats.append(UI.stats([['Words', words.length.toLocaleString(), null, 'hero-stat'], ['Characters', chars.toLocaleString(), `${noSp.toLocaleString()} without spaces`], ['Sentences', sent.toLocaleString()], ['Paragraphs', paras.toLocaleString()], ['Reading time', mins < 1 ? Math.ceil(mins * 60) + ' sec' : Math.round(mins) + ' min', 'at 238 words/min'], ['Speaking time', Math.max(1, Math.round(words.length / 150)) + ' min', 'at 150 words/min']]));
       const freq = {}; words.forEach(w => { w = w.toLowerCase(); if (w.length > 2 && !STOP.has(w)) freq[w] = (freq[w] || 0) + 1; });
@@ -85,13 +89,23 @@ function diffLines(a, b) {
   }
   return [];
 }
+function wordDiff(x, y) {
+  const tok = s => s.split(/(\s+|[^\p{L}\p{N}\p{M}\s])/u).filter(Boolean);
+  const A = tok(x), B = tok(y), ops = diffLines(A, B); let dh = '', ah = '';
+  for (const [t, i, j] of ops) {
+    if (t === '=') { dh += esc(A[i]); ah += esc(B[j]); }
+    else if (t === '-') dh += /^\s+$/.test(A[i]) ? esc(A[i]) : `<mark class="wdd">${esc(A[i])}</mark>`;
+    else ah += /^\s+$/.test(B[j]) ? esc(B[j]) : `<mark class="wda">${esc(B[j])}</mark>`;
+  }
+  return [dh, ah];
+}
 tool({
   id: 'text-diff', cat: 'text', name: 'Text Diff Checker', icon: 'diff', pop: true,
   desc: 'Compare two versions of text and see exactly which lines were added or removed.', kw: 'compare difference changes versions diff checker',
   mount(root, T) {
     const A = UI.textarea('a', { rows: 10, mono: true, value: 'Shipping: 3-5 business days\nReturns accepted within 14 days\nSupport: Mon–Fri, 9am–5pm\nFree delivery over $50' });
     const B = UI.textarea('b', { rows: 10, mono: true, value: 'Shipping: 2-4 business days\nReturns accepted within 30 days\nSupport: Mon–Fri, 9am–5pm\nWeekend support by email\nFree delivery over $50' });
-    const ws = UI.check('ws', 'Ignore spacing', false), cs = UI.check('cs', 'Ignore case', false), only = UI.check('only', 'Show changes only', false);
+    const wd = UI.check('wd', 'Highlight changed words', true), ws = UI.check('ws', 'Ignore spacing', false), cs = UI.check('cs', 'Ignore case', false), only = UI.check('only', 'Show changes only', false);
     const out = h('div', { class: 'outbox', css: 'padding:6px 0;white-space:normal' }), sum = h('div', { class: 'row' });
     const run = () => {
       const norm = s => { if (ws.checked) s = s.replace(/\s+/g, ' ').trim(); if (cs.checked) s = s.toLowerCase(); return s; };
@@ -99,15 +113,21 @@ tool({
       if (a.length + b.length > 40000) { out.textContent = 'These texts are too long to compare here (over 40,000 lines).'; return; }
       const ops = diffLines(a.map(norm), b.map(norm));
       let add = 0, del = 0; out.textContent = '';
-      for (const [t, i, j] of ops) {
+      const marked = new Map();
+      if (wd.checked) for (let k = 0; k < ops.length;) {
+        if (ops[k][0] !== '-') { k++; continue; }
+        const d0 = k; while (k < ops.length && ops[k][0] === '-') k++; const a0 = k; while (k < ops.length && ops[k][0] === '+') k++;
+        for (let q = 0; q < Math.min(a0 - d0, k - a0); q++) { const [dh, ah] = wordDiff(a[ops[d0 + q][1]], b[ops[a0 + q][2]]); marked.set(d0 + q, dh); marked.set(a0 + q, ah); }
+      }
+      for (const [k, [t, i, j]] of ops.entries()) {
         if (t === '+') add++; if (t === '-') del++;
         if (only.checked && t === '=') continue;
-        out.append(h('div', { class: 'diff-line ' + (t === '+' ? 'diff-add' : t === '-' ? 'diff-del' : '') }, h('span', { class: 'ln' }, i >= 0 ? i + 1 : ''), h('span', { class: 'ln' }, j >= 0 ? j + 1 : ''), h('span', { class: 'sg' }, t === '=' ? ' ' : t), h('span', null, t === '+' ? b[j] : a[i])));
+        out.append(h('div', { class: 'diff-line ' + (t === '+' ? 'diff-add' : t === '-' ? 'diff-del' : '') }, h('span', { class: 'ln' }, i >= 0 ? i + 1 : ''), h('span', { class: 'ln' }, j >= 0 ? j + 1 : ''), h('span', { class: 'sg' }, t === '=' ? ' ' : t), marked.has(k) ? h('span', { html: marked.get(k) }) : h('span', null, t === '+' ? b[j] : a[i])));
       }
       sum.textContent = ''; sum.append(h('span', { class: 'pill' }, h('b', { css: 'color:var(--ok)' }, '+' + add), ' added'), h('span', { class: 'pill' }, h('b', { css: 'color:var(--bad)' }, '−' + del), ' removed'), h('span', { class: 'pill' }, add + del === 0 ? 'Texts are identical' : `${ops.length - add - del} unchanged`));
     };
-    let to; [A, B].forEach(x => x.addEventListener('input', () => { clearTimeout(to); to = setTimeout(run, 200); })); [ws, cs, only].forEach(c => c.input.addEventListener('change', run));
-    root.append(h('div', { class: 'split' }, UI.panel('Original', A), UI.panel('Changed', B)), h('div', { class: 'panel', css: 'margin-top:14px' }, h('div', { class: 'row between', css: 'margin-bottom:12px' }, sum, h('div', { class: 'row', css: 'gap:14px' }, ws, cs, only)), out));
+    let to; [A, B].forEach(x => x.addEventListener('input', () => { clearTimeout(to); to = setTimeout(run, 200); })); [wd, ws, cs, only].forEach(c => c.input.addEventListener('change', run));
+    root.append(h('div', { class: 'split' }, UI.panel('Original', A), UI.panel('Changed', B)), h('div', { class: 'panel', css: 'margin-top:14px' }, h('div', { class: 'row between', css: 'margin-bottom:12px' }, sum, h('div', { class: 'row', css: 'gap:14px' }, wd, ws, cs, only)), out));
     run();
   },
 });
@@ -171,28 +191,30 @@ tool({
   },
 });
 
+const HINDI_WORDS = 'यह एक नमूना पाठ है जिसका उपयोग डिज़ाइन और लेआउट को परखने के लिए किया जाता हम सभी अपने काम में समय पर ध्यान देते हैं नई योजना शहर के लोग बाज़ार सुबह शाम पानी रास्ता किताब विद्यालय परिवार मौसम सुंदर बड़ा छोटा आज कल साथ सरल जानकारी सेवा ग्राहक समाचार विकास भारत भाषा संख्या रंग चित्र पत्र संदेश उत्तर प्रश्न विचार अनुभव'.split(' ');
 const LOREM = 'lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua ut enim ad minim veniam quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur excepteur sint occaecat cupidatat non proident sunt in culpa qui officia deserunt mollit anim id est laborum'.split(' ');
 tool({
   id: 'lorem-ipsum', cat: 'text', name: 'Lorem Ipsum Generator', icon: 'text',
-  desc: 'Generate placeholder paragraphs, sentences or words for mockups.', kw: 'placeholder dummy text filler mockup',
+  desc: 'Generate placeholder text in English (Lorem ipsum) or Hindi for mockups.', kw: 'placeholder dummy text filler mockup hindi', hi: true,
   mount(root, T) {
-    const n = UI.num('n', 3, { min: 1, max: 200 }); const unit = UI.seg('unit', [['p', 'Paragraphs'], ['s', 'Sentences'], ['w', 'Words']], 'p');
+    const lang = UI.seg('lang', [['en', 'Lorem ipsum'], ['hi', 'हिंदी']], 'en'); const n = UI.num('n', 3, { min: 1, max: 200 }); const unit = UI.seg('unit', [['p', 'Paragraphs'], ['s', 'Sentences'], ['w', 'Words']], 'p');
     const start = UI.check('start', 'Start with "Lorem ipsum dolor sit amet"', true), html = UI.check('html', 'Wrap paragraphs in <p>', false);
     const out = UI.textarea('out', { rows: 14, readonly: true });
     const rnd = k => Math.floor(Math.random() * k);
-    const sentence = () => { const len = 8 + rnd(10); const w = Array.from({ length: len }, () => LOREM[rnd(LOREM.length)]); let s = w.join(' '); if (len > 10) s = s.replace(/ (\S+) /, ' $1, '); return s[0].toUpperCase() + s.slice(1) + '.'; };
+    const W = () => lang.value === 'hi' ? HINDI_WORDS : LOREM;
+    const sentence = () => { const L = W(), len = 8 + rnd(10); const w = Array.from({ length: len }, () => L[rnd(L.length)]); let s = w.join(' '); if (len > 10) s = s.replace(/ (\S+) /, ' $1, '); return lang.value === 'hi' ? s + '।' : s[0].toUpperCase() + s.slice(1) + '.'; };
     const para = () => Array.from({ length: 4 + rnd(4) }, sentence).join(' ');
     const gen = () => {
       const k = clamp(+n.value || 1, 1, 200); let r;
-      if (unit.value === 'w') r = Array.from({ length: k }, (_, i) => LOREM[(start.checked ? i : rnd(LOREM.length)) % LOREM.length]).join(' ');
+      if (unit.value === 'w') { const L = W(); r = Array.from({ length: k }, (_, i) => L[(start.checked ? i : rnd(L.length)) % L.length]).join(' '); }
       else if (unit.value === 's') r = Array.from({ length: k }, sentence).join(' ');
       else r = Array.from({ length: k }, para).map(p => html.checked ? `<p>${p}</p>` : p).join('\n\n');
-      if (start.checked && unit.value !== 'w') r = r.replace(/^(<p>)?\S+ \S+ \S+ \S+ \S+/, '$1Lorem ipsum dolor sit amet');
+      if (start.checked && unit.value !== 'w' && lang.value === 'en') r = r.replace(/^(<p>)?\S+ \S+ \S+ \S+ \S+/, '$1Lorem ipsum dolor sit amet');
       out.value = r;
     };
     root.append(h('div', { class: 'bench' }, UI.panel(h('span', null, 'Generated text'), h('div', { class: 'stack' }, out, h('div', { class: 'row' }, UI.copyBtn(() => out.value), UI.btn('Download', { kind: 'ghost', small: true, icon: 'download', onClick: () => saveText(out.value, 'lorem-ipsum.txt') })))),
-      h('aside', { class: 'bench-side' }, UI.field('How many', n), UI.field('Of', unit), start, html, UI.btn('Generate', { icon: 'sparkle', block: true, onClick: gen }))));
-    [n, unit, start.input, html.input].forEach(e => e.addEventListener('change', gen)); gen();
+      h('aside', { class: 'bench-side' }, UI.field('Language', lang), UI.field('How many', n), UI.field('Of', unit), start, html, UI.btn('Generate', { icon: 'sparkle', block: true, onClick: gen }))));
+    [lang, n, unit, start.input, html.input].forEach(e => e.addEventListener('change', gen)); gen();
   },
 });
 
@@ -255,7 +277,7 @@ tool({
   desc: 'Encode text to Base64 or decode it back, with full Unicode and URL-safe mode.', kw: 'base64 encode decode text string btoa atob',
   mount(root, T) {
     let dir; const io = UI.io(root, T, {
-      sample: 'Hello, Filesmith! Unicode works too: नमस्ते · こんにちは · 🎉', rows: 10, mono: true, swap: true, outName: 'base64.txt',
+      sample: 'Hello, DocStock! Unicode works too: नमस्ते · こんにちは · 🎉', rows: 10, mono: true, swap: true, outName: 'base64.txt',
       onSwap: () => { dir.value = dir.value === 'enc' ? 'dec' : 'enc'; },
       options(box) { dir = UI.seg('dir', [['enc', 'Encode'], ['dec', 'Decode']], 'enc'); const url = UI.check('url', 'URL-safe alphabet', false); box.append(dir, url); return () => ({ dir: dir.value, url: url.checked }); },
       compute: (t, o) => { if (!t) return ''; try { return o.dir === 'enc' ? b64enc(t, o.url) : b64dec(t); } catch { throw new Error('That input isn\'t valid Base64.'); } },
@@ -359,7 +381,7 @@ tool({
 });
 
 tool({
-  id: 'qr-generator', cat: 'dev', name: 'QR Code Generator', icon: 'qr', pop: true,
+  id: 'qr-generator', cat: 'dev', name: 'QR Code Generator', icon: 'qr', pop: true, hi: true,
   desc: 'QR codes for links, Wi-Fi, contacts, email, phone and SMS — download PNG or SVG.', kw: 'qr code create wifi vcard link barcode scan',
   mount(root, T) {
     preload('qrcode');
@@ -417,7 +439,7 @@ tool({
 
 tool({
   id: 'qr-scanner', cat: 'dev', name: 'QR Code Reader', icon: 'scan',
-  desc: 'Read QR codes from a screenshot or photo — no camera needed.', kw: 'scan decode qr reader image screenshot',
+  desc: 'Read QR codes with your camera, or from a screenshot or photo.', kw: 'scan decode qr reader image screenshot camera upi',
   mount(root, T) {
     preload('jsqr');
     const res = h('div', { class: 'stack' });
@@ -429,14 +451,35 @@ tool({
       for (const mx of [1600, 900, 2600, 500]) { const k = Math.min(1, mx / Math.max(w, hh)); const c = resizeCanvas(img, Math.max(1, Math.round(w * k)), Math.max(1, Math.round(hh * k))); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height); code = J(d.data, c.width, c.height, { inversionAttempts: 'attemptBoth' }); if (code) break; }
       res.textContent = '';
       if (!code) { res.append(h('div', { class: 'err-box' }, 'No QR code found. Try a sharper image, or crop closer to the code.')); return; }
-      const t = code.data; const isUrl = /^https:\/\//i.test(t);
+      showResult(code.data);
+    };
+    const showResult = t => {
+      res.textContent = ''; const isUrl = /^https:\/\//i.test(t);
       res.append(h('div', { class: 'ok-box' }, 'QR code found'), h('div', { class: 'outbox' }, t), h('div', { class: 'row' }, UI.copyBtn(t, 'Copy text'), isUrl && h('a', { class: 'btn btn-ghost btn-sm', href: t, target: '_blank', rel: 'noopener noreferrer' }, ic('link', 16), h('span', null, 'Open link'))),
         /^WIFI:/i.test(t) && h('p', { class: 'hint' }, 'This is a Wi-Fi login. Network: ' + ((t.match(/S:((?:\\.|[^;])*)/) || [])[1] || '?') + ' · Password: ' + ((t.match(/P:((?:\\.|[^;])*)/) || [])[1] || 'none')));
     };
     const sample = async () => { await lib('qrcode'); const q = qrcode(0, 'M'); q.addData('https://example.com/sample-qr'); q.make(); const n = q.getModuleCount(), c = makeCanvas((n + 8) * 10, (n + 8) * 10), x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.fillStyle = '#000'; for (let r = 0; r < n; r++) for (let k = 0; k < n; k++) if (q.isDark(r, k)) x.fillRect((k + 4) * 10, (r + 4) * 10, 10, 10); return new File([await toBlob(c, 'image/png')], 'sample-qr.png', { type: 'image/png' }); };
     const dz = UI.drop({ accept: 'image/*', title: 'Drop a QR code image', hint: 'Screenshots work well. You can also paste an image.', sample, onFiles: scan });
+    const video = h('video', { playsinline: true, muted: true, autoplay: true, css: 'width:100%;border-radius:10px;background:#000;display:block' });
+    let stream = null, timer = 0;
+    const stopCam = () => { clearTimeout(timer); if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; camPanel.hidden = true; dz.hidden = false; camBtn.hidden = false; };
+    const camPanel = UI.panel(h('span', null, 'Point the camera at a QR code'), h('div', { class: 'stack' }, video, UI.btn('Stop camera', { kind: 'ghost', small: true, icon: 'x', onClick: stopCam }))); camPanel.hidden = true;
+    const camBtn = UI.btn('Scan with camera', { icon: 'camera', block: true, onClick: async () => {
+      if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) throw new Error('Camera access isn\'t available here. Upload a photo of the code instead.');
+      try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }); }
+      catch (e) { throw new Error(e && e.name === 'NotAllowedError' ? 'Camera permission was refused. Allow camera access, or upload a photo of the code.' : 'Couldn\'t start the camera here. Upload a photo of the code instead.'); }
+      video.srcObject = stream; await video.play().catch(() => {}); camPanel.hidden = false; dz.hidden = true; camBtn.hidden = true;
+      const J = await lib('jsqr'), c = makeCanvas(1, 1), x = c.getContext('2d', { willReadFrequently: true });
+      const loop = () => {
+        if (!stream) return;
+        if (video.videoWidth) { const k = Math.min(1, 800 / video.videoWidth); c.width = video.videoWidth * k; c.height = video.videoHeight * k; x.drawImage(video, 0, 0, c.width, c.height); const code = J(x.getImageData(0, 0, c.width, c.height).data, c.width, c.height); if (code && code.data) { showResult(code.data); stopCam(); if (navigator.vibrate) navigator.vibrate(60); return; } }
+        timer = setTimeout(loop, 160);
+      };
+      loop();
+    } });
+    T.onCleanup(stopCam);
     T.acceptDrop = scan; if (T.pending) { scan(T.pending); T.pending = null; }
-    root.append(h('div', { class: 'split' }, h('div', { class: 'stack' }, dz, prev), UI.panel('Result', res)));
+    root.append(h('div', { class: 'split' }, h('div', { class: 'stack' }, camBtn, camPanel, dz, prev), UI.panel('Result', res)));
     res.append(h('div', { class: 'empty' }, 'Decoded text appears here.'));
   },
 });
@@ -467,10 +510,12 @@ tool({
 
 tool({
   id: 'jwt-decoder', cat: 'dev', name: 'JWT Decoder', icon: 'key',
-  desc: 'Decode a JSON Web Token\'s header and claims, with readable expiry times.', kw: 'jwt token decode json web token claims bearer auth',
+  desc: 'Decode a JSON Web Token, read its expiry times, and verify its signature.', kw: 'jwt token decode verify signature json web token claims bearer auth',
   mount(root, T) {
-    const demo = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.' + b64enc(JSON.stringify({ sub: 'user_8241', name: 'Sample User', role: 'editor', iat: Math.floor(Date.now() / 1000) - 86400, exp: Math.floor(Date.now() / 1000) + 86400 * 30 }), true) + '.c2FtcGxlLXNpZ25hdHVyZS1ub3QtcmVhbA';
-    const ta = UI.textarea('jwt', { rows: 5, mono: true, value: demo });
+    const demoBody = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.' + b64enc(JSON.stringify({ sub: 'user_8241', name: 'Sample User', role: 'editor', iat: Math.floor(Date.now() / 1000) - 86400, exp: Math.floor(Date.now() / 1000) + 86400 * 30 }), true);
+    const ta = UI.textarea('jwt', { rows: 5, mono: true, value: demoBody + '.' });
+    const keyIn = UI.textarea('key', { rows: 3, mono: true, value: 'docstock-sample-secret', placeholder: 'HMAC secret, or a public key (PEM or JWK) for RS/PS/ES tokens' });
+    const ver = h('div');
     const hd = h('pre', { class: 'outbox' }), pl = h('pre', { class: 'outbox' }), claims = h('div', { class: 'stack' }), err = h('div', { class: 'err-box', hidden: true });
     const run = () => {
       const p = ta.value.trim().replace(/^Bearer\s+/i, '').split('.');
@@ -480,14 +525,33 @@ tool({
         hd.textContent = JSON.stringify(H, null, 2); pl.textContent = JSON.stringify(P, null, 2); claims.textContent = '';
         const now = Date.now() / 1000;
         [['exp', 'Expires'], ['iat', 'Issued'], ['nbf', 'Not before']].forEach(([k, l]) => { if (typeof P[k] === 'number') { const d = new Date(P[k] * 1000); const state = k === 'exp' ? (P[k] < now ? ['Expired', 'err-box'] : ['Valid', 'ok-box']) : null; claims.append(h('div', { class: state ? state[1] : 'note' }, h('b', null, `${l}: `), d.toLocaleString(), ` (${relTime(P[k] * 1000)})`, state ? ` · ${state[0]}` : '')); } });
-        claims.append(h('p', { class: 'hint' }, 'The signature is not verified here. Decoding happens on your device only.'));
+        claims.append(h('p', { class: 'hint' }, 'Decoding and verification happen on your device only.'));
+        verify();
       } catch (e) { err.hidden = false; err.textContent = e.message.includes('JSON') ? 'This token\'s parts aren\'t valid Base64-encoded JSON.' : e.message; }
     };
-    ta.addEventListener('input', run);
-    root.append(UI.panel('Token', ta, err), h('div', { class: 'split', css: 'margin-top:14px' }, UI.panel('Header', hd), UI.panel('Payload', pl)), h('div', { css: 'margin-top:14px' }, UI.panel('Times', claims)));
+    let vt = 0; const verify = () => { clearTimeout(vt); vt = setTimeout(async () => { ver.textContent = ''; if (!keyIn.value.trim()) { ver.append(h('p', { class: 'hint' }, 'Add the secret or public key to check the signature.')); return; } try { const ok = await verifyJwt(ta.value.trim().replace(/^Bearer\s+/i, ''), keyIn.value.trim()); ver.append(h('div', { class: ok ? 'ok-box' : 'err-box' }, ok ? 'Signature verified: this token was signed with that key.' : 'Signature does not match this key.')); } catch (e) { ver.append(h('div', { class: 'err-box' }, e.message)); } }, 150); };
+    ta.addEventListener('input', run); keyIn.addEventListener('input', verify);
+    root.append(UI.panel('Token', ta, err), h('div', { class: 'split', css: 'margin-top:14px' }, UI.panel('Header', hd), UI.panel('Payload', pl)), h('div', { class: 'split', css: 'margin-top:14px' }, UI.panel('Times', claims), UI.panel('Verify signature', h('div', { class: 'stack' }, keyIn, ver))));
+    (async () => { const k = await crypto.subtle.importKey('raw', new TextEncoder().encode('docstock-sample-secret'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']); const sig = new Uint8Array(await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(demoBody))); let bin = ''; sig.forEach(c => bin += String.fromCharCode(c)); if (ta.value === demoBody + '.') { ta.value = demoBody + '.' + btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); run(); } })();
     run();
   },
 });
+async function verifyJwt(token, key) {
+  const [h64, p64, s64] = token.split('.'); if (!s64) throw new Error('This token has no signature part.');
+  const alg = JSON.parse(b64dec(h64)).alg || '', bits = alg.slice(2), hash = { 256: 'SHA-256', 384: 'SHA-384', 512: 'SHA-512' }[bits];
+  if (!hash) throw new Error(`Verifying "${alg}" tokens isn't supported.`);
+  const data = new TextEncoder().encode(h64 + '.' + p64), sig = Uint8Array.from(atob(s64.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s64.length + 3) % 4)), c => c.charCodeAt(0));
+  if (alg.startsWith('HS')) { const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(key), { name: 'HMAC', hash }, false, ['verify']); return crypto.subtle.verify('HMAC', k, sig, data); }
+  const algo = alg.startsWith('RS') ? { name: 'RSASSA-PKCS1-v1_5', hash } : alg.startsWith('PS') ? { name: 'RSA-PSS', hash } : alg.startsWith('ES') ? { name: 'ECDSA', namedCurve: { 256: 'P-256', 384: 'P-384', 512: 'P-521' }[bits] } : null;
+  if (!algo) throw new Error(`Verifying "${alg}" tokens isn't supported.`);
+  let k;
+  try {
+    if (key.startsWith('{')) k = await crypto.subtle.importKey('jwk', JSON.parse(key), algo, false, ['verify']);
+    else { const der = Uint8Array.from(atob(key.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '')), c => c.charCodeAt(0)); k = await crypto.subtle.importKey('spki', der, algo, false, ['verify']); }
+  } catch { throw new Error('That key couldn\'t be read. Paste a public key in PEM ("BEGIN PUBLIC KEY") or JWK format.'); }
+  const params = algo.name === 'RSA-PSS' ? { name: 'RSA-PSS', saltLength: +bits / 8 } : algo.name === 'ECDSA' ? { name: 'ECDSA', hash } : algo.name;
+  return crypto.subtle.verify(params, k, sig, data);
+}
 function relTime(ms) { const d = (ms - Date.now()) / 1000, a = Math.abs(d); const r = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' }); const [v, u] = a < 60 ? [d, 'second'] : a < 3600 ? [d / 60, 'minute'] : a < 86400 ? [d / 3600, 'hour'] : a < 2592000 ? [d / 86400, 'day'] : a < 31536000 ? [d / 2592000, 'month'] : [d / 31536000, 'year']; return r.format(Math.round(v), u); }
 
 function parseColor(s) { const c = document.createElement('canvas').getContext('2d'); c.fillStyle = '#010203'; c.fillStyle = s.trim(); const v = c.fillStyle; if (v === '#010203' && !/^#?010203$/i.test(s.trim())) return null; if (v[0] === '#') return [parseInt(v.slice(1, 3), 16), parseInt(v.slice(3, 5), 16), parseInt(v.slice(5, 7), 16)]; const m = v.match(/[\d.]+/g); return m ? m.slice(0, 3).map(Number) : null; }

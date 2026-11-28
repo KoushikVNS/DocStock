@@ -1,10 +1,12 @@
-/* Filesmith app shell: home, router, search palette, smart drop, theme. */
+/* DocStock app shell: home, router, search palette, smart drop, theme. */
 'use strict';
 (function () {
   const view = $('#view');
-  const TOP = ['compress-pdf', 'merge-pdf', 'pdf-to-word', 'jpg-to-pdf', 'compress-image', 'heic-to-jpg', 'image-converter', 'video-to-audio', 'word-to-pdf', 'qr-generator', 'emi-calculator', 'sign-pdf'];
+  const TOP = ['compress-pdf', 'merge-pdf', 'pdf-to-word', 'unlock-pdf', 'jpg-to-pdf', 'compress-image', 'ocr-image', 'hindi-typing', 'word-to-pdf', 'heic-to-jpg', 'qr-generator', 'emi-calculator'];
   const byId = Object.fromEntries(FS.tools.map(t => [t.id, t]));
   FS.tools.forEach(t => { t.top = TOP.includes(t.id); });
+  const HINDI_ORDER = ['hindi-typing', 'ocr-image', 'ocr-pdf', 'text-to-pdf', 'number-to-words', 'word-to-pdf', 'fill-pdf-form', 'add-text-pdf', 'pdf-to-text', 'pdf-to-word'];
+  const inCat = id => id !== 'hindi' ? FS.tools.filter(t => t.cat === id) : FS.tools.filter(t => t.cat === 'hindi' || t.hi).sort((a, b) => ((HINDI_ORDER.indexOf(a.id) + 1) || 99) - ((HINDI_ORDER.indexOf(b.id) + 1) || 99));
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const store = { get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { } } };
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
@@ -33,15 +35,15 @@
 
   /* ── Smart drop: file kinds → suggested tools ── */
   const SUGGEST = {
-    pdf: ['compress-pdf', 'merge-pdf', 'split-pdf', 'pdf-to-word', 'pdf-to-jpg', 'organize-pdf', 'sign-pdf', 'pdf-watermark', 'page-numbers', 'rotate-pdf', 'delete-pages', 'extract-pages', 'pdf-to-text', 'grayscale-pdf', 'crop-pdf', 'pdf-metadata'],
-    image: ['compress-image', 'image-converter', 'resize-image', 'crop-image', 'jpg-to-pdf', 'photo-editor', 'remove-exif', 'rotate-image', 'image-watermark', 'blur-area', 'meme-maker', 'round-image', 'color-picker', 'favicon-generator', 'image-base64', 'qr-scanner'],
+    pdf: ['compress-pdf', 'merge-pdf', 'unlock-pdf', 'protect-pdf', 'split-pdf', 'pdf-to-word', 'ocr-pdf', 'fill-pdf-form', 'add-text-pdf', 'pdf-to-jpg', 'organize-pdf', 'sign-pdf', 'pdf-watermark', 'page-numbers', 'rotate-pdf', 'delete-pages', 'extract-pages', 'pdf-to-text', 'grayscale-pdf', 'crop-pdf', 'pdf-metadata'],
+    image: ['compress-image', 'image-converter', 'ocr-image', 'resize-image', 'crop-image', 'jpg-to-pdf', 'photo-editor', 'remove-exif', 'rotate-image', 'image-watermark', 'blur-area', 'meme-maker', 'round-image', 'color-picker', 'favicon-generator', 'image-base64', 'qr-scanner'],
     heic: ['heic-to-jpg', 'jpg-to-pdf', 'compress-image', 'remove-exif'],
     svg: ['svg-to-png', 'favicon-generator', 'image-converter'],
     audio: ['audio-converter', 'audio-cutter', 'file-hash'],
-    video: ['video-to-audio', 'video-to-gif', 'video-compress', 'video-frames', 'mute-video', 'audio-cutter'],
+    video: ['video-to-audio', 'video-to-gif', 'trim-video', 'video-compress', 'video-frames', 'mute-video', 'audio-cutter'],
     xlsx: ['excel-to-csv'], csv: ['csv-to-json', 'csv-to-excel'], json: ['json-formatter', 'json-to-csv', 'json-yaml', 'xml-json', 'csv-to-excel'], xml: ['xml-json'], yaml: ['json-yaml'],
     md: ['markdown-to-pdf', 'markdown-to-html', 'word-counter'], html: ['html-to-markdown', 'text-cleaner'], docx: ['word-to-pdf', 'word-to-text'], zip: ['zip-extract'],
-    txt: ['text-to-pdf', 'word-counter', 'text-cleaner', 'line-tools', 'case-converter', 'find-replace'],
+    txt: ['text-to-pdf', 'hindi-typing', 'word-counter', 'text-cleaner', 'line-tools', 'case-converter', 'find-replace'],
     any: ['zip-create', 'file-hash', 'file-base64'],
   };
   function kindOf(f) {
@@ -73,7 +75,7 @@
   let homeScroll = 0;
   const PAIRS = [['PDF', 'JPG', 'pdf-to-jpg'], ['JPG', 'PDF', 'jpg-to-pdf'], ['HEIC', 'JPG', 'heic-to-jpg'], ['PNG', 'WEBP', 'image-converter'], ['MP4', 'GIF', 'video-to-gif'], ['MP4', 'MP3', 'video-to-audio'], ['WAV', 'MP3', 'audio-converter'], ['DOCX', 'PDF', 'word-to-pdf'], ['PDF', 'DOCX', 'pdf-to-word'], ['CSV', 'JSON', 'csv-to-json'], ['XLSX', 'CSV', 'excel-to-csv'], ['JSON', 'YAML', 'json-yaml'], ['MD', 'PDF', 'markdown-to-pdf'], ['SVG', 'PNG', 'svg-to-png'], ['XML', 'JSON', 'xml-json'], ['TEXT', 'QR', 'qr-generator'], ['PNG', 'ICO', 'favicon-generator'], ['HTML', 'MD', 'html-to-markdown']];
   function renderHome(anchor) {
-    document.title = 'Filesmith';
+    document.title = 'DocStock';
     const tray = buildTray();
     const pairs = PAIRS.map(([a, b, id]) => h('a', { class: 'pair', href: '#' + id, css: `--cat:var(--c-${byId[id].cat})` }, a, ic('arrow', 14), h('em', null, b)));
     const hero = h('section', { class: 'hero' },
@@ -81,12 +83,12 @@
         h('div', null,
           h('span', { class: 'eyebrow' }, h('i'), 'Private by design · nothing is uploaded'),
           h('h1', null, 'Every file job, on one ', h('span', { class: 'tape' }, 'workbench'), '.'),
-          h('p', { class: 'lede' }, `${FS.tools.length} tools to convert, compress, merge and edit PDFs, images, audio, video, spreadsheets and text — all inside this browser tab.`),
+          h('p', { class: 'lede' }, `${FS.tools.length} tools to convert, compress, protect and edit PDFs, images, audio, video, spreadsheets and text — in English, हिंदी and other Indian languages, all inside this browser tab.`),
           h('div', { class: 'hero-stats' }, h('span', null, h('b', null, FS.tools.length), ' tools'), h('span', null, h('b', null, CATS.length), ' categories'), h('span', null, h('b', null, '0'), ' uploads'), h('span', null, h('b', null, '0'), ' sign-ups'))),
         tray),
       h('div', { class: 'conveyor', 'aria-label': 'Popular conversions' }, h('div', { class: 'belt' }, pairs, pairs.map(p => { const c = p.cloneNode(true); c.setAttribute('aria-hidden', 'true'); c.tabIndex = -1; return c; }))));
     const chips = [h('button', { type: 'button', class: 'chip', 'data-sec': 'top', css: '--cat:var(--accent-line)' }, h('i'), 'Popular', h('small', null, TOP.length))]
-      .concat(CATS.map(c => h('button', { type: 'button', class: 'chip', 'data-sec': c.id, css: `--cat:var(--c-${c.id})` }, h('i'), c.name, h('small', null, FS.tools.filter(t => t.cat === c.id).length))));
+      .concat(CATS.map(c => h('button', { type: 'button', class: 'chip', 'data-sec': c.id, css: `--cat:var(--c-${c.id})` }, h('i'), c.name, h('small', null, inCat(c.id).length))));
     chips.forEach(ch => ch.addEventListener('click', () => { const s = $('#sec-' + ch.dataset.sec); if (!s) return; const g = s.querySelector('.grid.clamp'); if (g) { g.classList.remove('clamp'); const m = s.querySelector('.more-btn'); if (m) m.remove(); } s.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth' }); }));
     const rail = h('nav', { class: 'rail', 'aria-label': 'Tool categories' }, h('div', { class: 'wrap' }, chips));
     const recentIds = store.get('fs-recent', []).filter(id => byId[id]);
@@ -95,7 +97,7 @@
     const clampGrid = cards => { const g = h('div', { class: 'grid' + (cards.length > 6 ? ' clamp' : '') }, cards); if (cards.length <= 6) return [g]; const more = h('button', { type: 'button', class: 'btn btn-ghost more-btn', onclick: () => { g.classList.remove('clamp'); more.remove(); } }, h('span', null, `Show all ${cards.length}`), ic('down', 16)); return [g, more]; };
     const secs = [h('section', { class: 'wrap sec', id: 'sec-top', css: '--cat:var(--accent-line)' }, h('div', { class: 'sec-head' }, h('div', null, h('h2', null, h('span', { class: 'sq' }), 'Popular right now'), h('p', null, 'The jobs people reach for most: shrinking PDFs for email, iPhone photos to JPG, and documents to Word or PDF.'))), clampGrid(TOP.map((id, i) => card(byId[id], i))))]
       .concat(CATS.map(c => {
-        const list = FS.tools.filter(t => t.cat === c.id);
+        const list = inCat(c.id);
         return h('section', { class: 'wrap sec', id: 'sec-' + c.id, css: `--cat:var(--c-${c.id})` },
           h('div', { class: 'sec-head' }, h('div', null, h('h2', null, h('span', { class: 'sq' }), c.title), h('p', null, c.blurb)), h('span', { class: 'count' }, `${list.length} tools`)),
           clampGrid(list.map((t, i) => card(t, i))));
@@ -137,7 +139,7 @@
   /* ── Tool page ── */
   function renderTool(t) {
     const c = CAT[t.cat];
-    document.title = `${t.name} · Filesmith`;
+    document.title = `${t.name} · DocStock`;
     FS.cur = { id: t.id, urls: [], cleanups: [] }; FS.ctr = 0;
     const T = { tool: t, pending: FS.pending, acceptDrop: null, onCleanup(fn) { FS.cur.cleanups.push(fn); } };
     FS.pending = null; FS.T = T;
@@ -181,7 +183,7 @@
   /* ── Command palette ── */
   const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   function score(t, q) {
-    const n = t.name.toLowerCase(), d = `${t.desc} ${t.kw || ''} ${CAT[t.cat].name}`.toLowerCase(); let s = 0;
+    const n = t.name.toLowerCase(), d = `${t.desc} ${t.kw || ''} ${CAT[t.cat].name} ${CAT[t.cat].title}${t.hi ? ' hindi हिंदी indian' : ''}`.toLowerCase(); let s = 0;
     for (const w of q.split(/\s+/).filter(Boolean)) {
       const re = new RegExp('\\b' + escRe(w));
       if (n.startsWith(w)) s += 30; else if (re.test(n)) s += 20; else if (n.includes(w)) s += 12; else if (re.test(d)) s += 6; else if (d.includes(w)) s += 3; else return 0;
@@ -262,6 +264,17 @@
       ticking = false;
     });
   }, { passive: true });
+
+  /* Installable app + offline use (only where service workers are allowed). */
+  let installEvt = null;
+  const installBtn = $('#installBtn');
+  window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; if (installBtn) installBtn.hidden = false; });
+  if (installBtn) installBtn.addEventListener('click', async () => { if (!installEvt) return; installEvt.prompt(); try { await installEvt.userChoice; } catch { } installEvt = null; installBtn.hidden = true; });
+  window.addEventListener('appinstalled', () => { if (installBtn) installBtn.hidden = true; toast('DocStock is installed. Open it from your home screen or apps.', 'ok'); });
+  if ('serviceWorker' in navigator && !window.__hostSave && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => { }));
+  }
+  if (/[?&]selftest\b/.test(location.search)) { const sc = document.createElement('script'); sc.src = 'tests/selftest.js'; document.body.append(sc); }
 
   route();
 })();

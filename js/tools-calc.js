@@ -83,14 +83,21 @@ tool({
   desc: 'Days between two dates, working days, or a date plus or minus days, weeks and months.', kw: 'days between dates difference add days business days deadline countdown',
   mount(root, T) {
     const a = h('div', { class: 'stack' }), b = h('div', { class: 'stack' });
-    const tabs = UI.tabs([['diff', 'Between two dates', a], ['add', 'Add or subtract', b]]); root.append(tabs.el);
+    const tabs = UI.tabs([['diff', 'Between two dates', a], ['add', 'Add or subtract', b]]);
+    const wkend = UI.seg('wk', [['satsun', 'Sat & Sun off'], ['sun', 'Only Sunday off']], 'satsun');
+    const holTa = UI.textarea('hol', { rows: 3, mono: true, placeholder: 'One date per line: 2026-01-26 or 26/01/2026' });
+    const year = new Date().getFullYear();
+    const addNat = UI.btn('Add 26 Jan, 15 Aug, 2 Oct', { kind: 'ghost', small: true, icon: 'plus', onClick: () => { const add = [`${year}-01-26`, `${year}-08-15`, `${year}-10-02`, `${year + 1}-01-26`]; holTa.value = [...new Set(holTa.value.split(/\s*\n\s*/).filter(Boolean).concat(add))].join('\n'); holTa.dispatchEvent(new Event('input', { bubbles: true })); } });
+    const holidays = () => new Set(holTa.value.split(/[\n,;]+/).map(t => t.trim()).filter(Boolean).map(t => { const m = t.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/); return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : t; }));
+    const isWork = (d, hol) => { const wd = d.getDay(); if (wd === 0 || (wd === 6 && wkend.value === 'satsun')) return false; return !hol.has(iso(d)); };
+    root.append(UI.panel('Working-day rules', h('div', { class: 'stack' }, wkend, UI.field('Holidays to skip', holTa), addNat)), h('div', { css: 'margin-top:14px' }, tabs.el));
     const s = UI.input('s', { type: 'date', value: iso(new Date()) }), e = UI.input('e', { type: 'date', value: iso(new Date(Date.now() + 90 * DAY)) }), inc = UI.check('inc', 'Include the end day', false);
     const outA = h('div');
     const runA = () => {
       outA.textContent = ''; if (!s.value || !e.value) return; let x = parseD(s.value), y = parseD(e.value), sign = 1; if (y < x) { [x, y] = [y, x]; sign = -1; }
-      const days = Math.round((y - x) / DAY) + (inc.checked ? 1 : 0); let biz = 0; for (let t = new Date(x); t < y || (inc.checked && +t === +y); t.setDate(t.getDate() + 1)) { const wd = t.getDay(); if (wd && wd < 6) biz++; if (biz > 1e5) break; }
+      const days = Math.round((y - x) / DAY) + (inc.checked ? 1 : 0); let biz = 0; const hol = holidays(); for (let t = new Date(x), k = 0; (t < y || (inc.checked && +t === +y)) && k < 4e5; t.setDate(t.getDate() + 1), k++) if (isWork(t, hol)) biz++;
       const [yy, mm, dd] = ymd(x, y);
-      outA.append(UI.stats([['Days', (sign * days).toLocaleString(), null, 'hero-stat'], ['Weeks', `${Math.floor(days / 7)} w ${days % 7} d`], ['Months', `${yy * 12 + mm} m ${dd} d`], ['Years', (days / 365.2425).toFixed(2)], ['Working days', biz.toLocaleString(), 'Mon–Fri, holidays not removed'], ['Weekend days', (days - biz).toLocaleString()]]));
+      outA.append(UI.stats([['Days', (sign * days).toLocaleString(), null, 'hero-stat'], ['Weeks', `${Math.floor(days / 7)} w ${days % 7} d`], ['Months', `${yy * 12 + mm} m ${dd} d`], ['Years', (days / 365.2425).toFixed(2)], ['Working days', biz.toLocaleString(), wkend.value === 'sun' ? 'Mon–Sat, minus holidays' : 'Mon–Fri, minus holidays'], ['Days off', (days - biz).toLocaleString(), 'weekends and holidays']]));
     };
     [s, e].forEach(x => x.addEventListener('input', runA)); inc.input.addEventListener('change', runA);
     a.append(h('div', { class: 'split' }, UI.panel('Dates', h('div', { class: 'stack' }, UI.field('Start date', s), UI.field('End date', e), inc)), outA));
@@ -99,11 +106,12 @@ tool({
     const runB = () => {
       outB.textContent = ''; if (!d0.value) return; const k = (+n.value || 0) * (op.value === '-' ? -1 : 1); const r = parseD(d0.value);
       if (unit.value === 'd') r.setDate(r.getDate() + k); else if (unit.value === 'w') r.setDate(r.getDate() + 7 * k); else if (unit.value === 'm') r.setMonth(r.getMonth() + k); else if (unit.value === 'y') r.setFullYear(r.getFullYear() + k);
-      else { let left = Math.abs(k); const st = Math.sign(k) || 1; while (left > 0) { r.setDate(r.getDate() + st); const wd = r.getDay(); if (wd && wd < 6) left--; } }
+      else { const hol = holidays(); let left = Math.abs(k), guard = 0; const st = Math.sign(k) || 1; while (left > 0 && guard++ < 4e5) { r.setDate(r.getDate() + st); if (isWork(r, hol)) left--; } }
       outB.append(UI.panel('Result', h('div', { class: 'big-out', css: 'font-size:clamp(26px,4vw,44px)' }, r.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })), h('p', { class: 'hint', css: 'text-align:center' }, r.toLocaleDateString(undefined, { weekday: 'long' }) + ' · ' + iso(r))));
     };
     [d0, n, unit].forEach(x => x.addEventListener('input', runB)); op.addEventListener('change', runB); unit.addEventListener('change', runB);
     b.append(h('div', { class: 'split' }, UI.panel('Start', h('div', { class: 'stack' }, UI.field('Date', d0), op, h('div', { class: 'split' }, UI.field('Amount', n), UI.field('Unit', unit)))), outB));
+    [wkend, holTa].forEach(el => { el.addEventListener('change', () => { runA(); runB(); }); el.addEventListener('input', () => { runA(); runB(); }); });
     runA(); runB();
   },
 });
@@ -357,6 +365,37 @@ function calcEval(src, deg) {
   const v = expr(); if (i < s.length) throw new Error(`Unexpected "${s[i]}".`);
   return v;
 }
+tool({
+  id: 'currency-converter', cat: 'calc', name: 'Currency Converter', icon: 'coins',
+  desc: 'Convert between 30 world currencies using the European Central Bank\'s daily reference rates.', kw: 'currency exchange rate forex inr usd eur gbp dollar rupee convert money',
+  mount(root, T) {
+    const NAMES = { INR: 'Indian Rupee', USD: 'US Dollar', EUR: 'Euro', GBP: 'British Pound', JPY: 'Japanese Yen', AUD: 'Australian Dollar', CAD: 'Canadian Dollar', SGD: 'Singapore Dollar', CNY: 'Chinese Yuan', CHF: 'Swiss Franc', HKD: 'Hong Kong Dollar', NZD: 'New Zealand Dollar', SEK: 'Swedish Krona', KRW: 'South Korean Won', MXN: 'Mexican Peso', BRL: 'Brazilian Real', ZAR: 'South African Rand', THB: 'Thai Baht', MYR: 'Malaysian Ringgit', IDR: 'Indonesian Rupiah', PHP: 'Philippine Peso', TRY: 'Turkish Lira', PLN: 'Polish Zloty', NOK: 'Norwegian Krone', DKK: 'Danish Krone', CZK: 'Czech Koruna', HUF: 'Hungarian Forint', ILS: 'Israeli Shekel', RON: 'Romanian Leu', ISK: 'Icelandic Krona', BGN: 'Bulgarian Lev' };
+    const opts = Object.entries(NAMES).map(([c, n]) => [c, `${c} · ${n}`]);
+    const amt = UI.num('amt', 1000, { min: 0 }), from = UI.select('from', opts, LOCAL_CUR === 'INR' ? 'USD' : LOCAL_CUR in NAMES ? LOCAL_CUR : 'USD'), to = UI.select('to', opts, LOCAL_CUR === 'INR' || !(LOCAL_CUR in NAMES) ? 'INR' : 'EUR');
+    const manual = UI.num('rate', '', { placeholder: 'Rate, if offline' }); const mf = UI.field('Manual rate (1 from = ? to)', manual); mf.hidden = true;
+    const big = h('div', { class: 'big-out', css: 'font-size:clamp(28px,5vw,48px)' }, '—'), line = h('p', { class: 'hint', css: 'text-align:center' }), table = h('div');
+    const cache = {};
+    const ratesFor = base => cache[base] || (cache[base] = fetch(`https://api.frankfurter.app/latest?from=${base}`).then(r => { if (!r.ok) throw 0; return r.json(); }).catch(() => { delete cache[base]; throw new Error('offline'); }));
+    const swap = UI.btn(null, { kind: 'ghost', icon: 'swap', title: 'Swap currencies', onClick: () => { const a = from.value; from.value = to.value; to.value = a; run(); } });
+    let seq = 0;
+    async function run() {
+      const my = ++seq, a = +amt.value || 0, f = from.value, t = to.value;
+      let rate, date = null, rates = null;
+      if (f === t) rate = 1;
+      else try { const d = await ratesFor(f); if (my !== seq) return; rates = d.rates; rate = d.rates[t]; date = d.date; mf.hidden = true; }
+      catch { if (my !== seq) return; mf.hidden = false; rate = +manual.value || NaN; }
+      big.textContent = isFinite(rate) ? money(a * rate, t) : 'Rates unavailable';
+      line.textContent = isFinite(rate) ? `1 ${f} = ${sig(rate)} ${t}${date ? ` · ECB reference rate for ${new Date(date).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}` : ' · your manual rate'}` : 'Couldn\'t load live rates. Check your connection, or type a rate below.';
+      table.textContent = '';
+      if (rates) table.append(UI.table(['Currency', `${money(a, f)} is`], ['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD'].filter(c => c !== f && rates[c]).map(c => [`${c} · ${NAMES[c] || c}`, money(a * rates[c], c)]), [1]));
+    }
+    root.append(h('div', { class: 'bench inputs-first' }, h('div', { class: 'bench-main' }, UI.panel('Result', big, line), UI.panel('Other currencies', table)),
+      h('aside', { class: 'bench-side' }, UI.field('Amount', amt), UI.field('From', from), h('div', { class: 'row', css: 'justify-content:center' }, swap), UI.field('To', to), mf, h('p', { class: 'hint' }, 'Rates are the European Central Bank\'s daily reference rates, updated on working days. Banks and cards add their own margin.'))));
+    [amt, manual].forEach(e => e.addEventListener('input', run)); [from, to].forEach(e => e.addEventListener('change', run));
+    run();
+  },
+});
+
 tool({
   id: 'calculator', cat: 'calc', name: 'Scientific Calculator', icon: 'calc',
   desc: 'A keyboard-friendly calculator with trig, powers, roots, factorials and history.', kw: 'calculator math scientific trig sin cos log sqrt arithmetic',

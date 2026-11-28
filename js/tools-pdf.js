@@ -182,47 +182,86 @@ async function rasterizePdf(file, { dpi = 110, quality = .65, gray = false, prog
       progress && progress((n - 1) / pdf.numPages, `Page ${n} of ${pdf.numPages}`);
       const page = await pdf.getPage(n); const vp = page.getViewport({ scale: 1, rotation: page.rotate });
       const c = await renderPage(pdf, n, dpi / 72, { intent: 'print' });
-      if (gray) { const x = c.getContext('2d'); const d = x.getImageData(0, 0, c.width, c.height); const a = d.data; for (let i = 0; i < a.length; i += 4) { const y = a[i] * .299 + a[i + 1] * .587 + a[i + 2] * .114; a[i] = a[i + 1] = a[i + 2] = y; } x.putImageData(d, 0, 0); }
-      const jpg = await toBlob(c, 'image/jpeg', quality);
-      const img = await out.embedJpg(await jpg.arrayBuffer());
+      if (gray) grayCanvas(c);
+      const img = await out.embedJpg(await (await toBlob(c, 'image/jpeg', quality)).arrayBuffer());
       out.addPage([vp.width, vp.height]).drawImage(img, { x: 0, y: 0, width: vp.width, height: vp.height });
       c.width = c.height = 0; await tick();
     }
   } finally { pdf.destroy(); }
   return out.save();
 }
+function grayCanvas(c) { const x = c.getContext('2d'), d = x.getImageData(0, 0, c.width, c.height), a = d.data; for (let i = 0; i < a.length; i += 4) a[i] = a[i + 1] = a[i + 2] = a[i] * .299 + a[i + 1] * .587 + a[i + 2] * .114; x.putImageData(d, 0, 0); }
+function colorComponents(ctx, cs) {
+  const PL = PDFLib, N = n => PL.PDFName.of(n); cs = ctx.lookup(cs);
+  if (cs === N('DeviceRGB') || cs === N('CalRGB')) return 3; if (cs === N('DeviceGray') || cs === N('CalGray')) return 1; if (cs === N('DeviceCMYK')) return 4;
+  if (cs instanceof PL.PDFArray) { const t = ctx.lookup(cs.get(0)); if (t === N('ICCBased')) { const st = ctx.lookup(cs.get(1)); const n = st && st.dict && ctx.lookup(st.dict.get(N('N'))); return n ? n.asNumber() : 0; } if (t === N('CalRGB')) return 3; if (t === N('CalGray')) return 1; }
+  return 0;
+}
+/* Shrink the photos inside a PDF and keep everything else (text stays selectable). */
+async function recompressPdfImages(file, { maxDim, quality, gray }, progress) {
+  const PL = await lib('pdflib'); const N = n => PL.PDFName.of(n);
+  const doc = await pdfLibLoad(file); const ctx = doc.context;
+  const imgs = ctx.enumerateIndirectObjects().filter(([, o]) => o instanceof PL.PDFRawStream && o.dict.get(N('Subtype')) === N('Image'));
+  let count = 0;
+  for (let i = 0; i < imgs.length; i++) {
+    const [ref, s] = imgs[i]; progress && progress(i / Math.max(1, imgs.length), `Image ${i + 1} of ${imgs.length}`);
+    try {
+      const d = s.dict, look = k => ctx.lookup(d.get(N(k)));
+      if (look('ImageMask') === PL.PDFBool.True || d.get(N('Decode')) || look('Mask') instanceof PL.PDFArray) continue;
+      const w = look('Width').asNumber(), hgt = look('Height').asNumber(); if (w * hgt < 40000) continue;
+      let filt = look('Filter'); if (filt instanceof PL.PDFArray) filt = filt.size() === 1 ? ctx.lookup(filt.get(0)) : null;
+      const comps = colorComponents(ctx, d.get(N('ColorSpace'))), bpc = look('BitsPerComponent');
+      let src;
+      if (filt === N('DCTDecode') && (comps === 1 || comps === 3)) src = await createImageBitmap(new Blob([s.contents], { type: 'image/jpeg' }));
+      else if (filt === N('FlateDecode') && !d.get(N('DecodeParms')) && bpc && bpc.asNumber() === 8 && (comps === 1 || comps === 3)) {
+        const raw = await inflateZ(s.contents); if (raw.length < w * hgt * comps) continue;
+        const rgba = new Uint8ClampedArray(w * hgt * 4);
+        for (let p = 0, q = 0; p < w * hgt; p++, q += comps) { const o = p * 4; if (comps === 3) { rgba[o] = raw[q]; rgba[o + 1] = raw[q + 1]; rgba[o + 2] = raw[q + 2]; } else rgba[o] = rgba[o + 1] = rgba[o + 2] = raw[q]; rgba[o + 3] = 255; }
+        src = makeCanvas(w, hgt); src.getContext('2d').putImageData(new ImageData(rgba, w, hgt), 0, 0);
+      } else continue;
+      const k = Math.min(1, maxDim / Math.max(w, hgt)); const c = resizeCanvas(src, Math.round(w * k), Math.round(hgt * k), '#ffffff');
+      if (gray) grayCanvas(c);
+      const jpg = new Uint8Array(await (await toBlob(c, 'image/jpeg', quality)).arrayBuffer());
+      if (jpg.length >= s.contents.length * .92) continue;
+      const nd = ctx.obj({ Type: 'XObject', Subtype: 'Image', Width: c.width, Height: c.height, ColorSpace: 'DeviceRGB', BitsPerComponent: 8, Filter: 'DCTDecode', Length: jpg.length });
+      for (const key of ['SMask', 'Interpolate', 'Intent', 'Metadata', 'OC']) { const v = d.get(N(key)); if (v) nd.set(N(key), v); }
+      ctx.assign(ref, PL.PDFRawStream.of(nd, jpg)); count++;
+    } catch { /* leave this image as it was */ }
+    if (i % 3 === 0) await tick();
+  }
+  return { bytes: await doc.save({ useObjectStreams: true }), count };
+}
 
 tool({
   id: 'compress-pdf', cat: 'pdf', name: 'Compress PDF', icon: 'compress', pop: true,
-  desc: 'Shrink PDF file size for email and uploads, with a choice of quality.', kw: 'reduce smaller optimize size shrink',
+  desc: 'Shrink PDF file size for email and uploads while keeping text selectable.', kw: 'reduce smaller optimize size shrink email upload',
   mount(root, T) {
     preload('pdflib', 'pdfjs');
     UI.fileTool(root, T, {
-      accept: PDF_ACCEPT, multiple: true, action: 'Compress', actionIcon: 'compress', sample: () => Samples.pdf(4), zipName: 'compressed-pdfs.zip',
+      accept: PDF_ACCEPT, multiple: true, action: 'Compress', actionIcon: 'compress', sample: () => Samples.pdf(3, true), zipName: 'compressed-pdfs.zip',
       options(box) {
-        const lvl = UI.seg('lvl', [['lossless', 'Lossless'], ['light', 'Light'], ['medium', 'Medium'], ['strong', 'Strong']], 'medium', v => hint.textContent = HINTS[v]);
-        const HINTS = { lossless: 'Rewrites the file structure only. Text stays selectable; savings are usually small.', light: '150 DPI pages at high quality. Good for printing.', medium: '110 DPI pages. Best balance for email and forms.', strong: '72 DPI pages at low quality. Smallest files, for on-screen reading.' };
-        const hint = h('p', { class: 'hint' }, HINTS.medium);
+        const H = { smart: 'Shrinks the photos and scans inside the PDF. Text, links and forms stay as they are.', flat: 'Turns every page into an image. Smallest files, but text can no longer be selected or searched.' };
+        const hint = h('p', { class: 'hint' }, H.smart);
+        const mode = UI.seg('mode', [['smart', 'Keep text'], ['flat', 'Flatten pages']], 'smart', v => hint.textContent = H[v]);
+        const lvl = UI.seg('lvl', [['light', 'Light'], ['medium', 'Medium'], ['strong', 'Strong']], 'medium');
         const gray = UI.check('gray', 'Also convert to black & white', false);
-        box.append(UI.field('Compression', lvl), hint, gray, h('p', { class: 'note' }, 'Light, Medium and Strong turn each page into an image, so text can no longer be selected or searched.'));
-        return () => ({ lvl: lvl.value, gray: gray.checked });
+        box.append(UI.field('Method', mode), hint, UI.field('Strength', lvl, 'Light keeps print quality. Strong is for reading on screen.'), gray);
+        return () => ({ mode: mode.value, lvl: lvl.value, gray: gray.checked });
       },
       async run({ files, opts, progress, out }) {
-        const P = { light: [150, .8], medium: [110, .62], strong: [72, .42] }[opts.lvl];
+        const L = { light: [2400, .82, 150, .8], medium: [1600, .66, 110, .62], strong: [1100, .5, 72, .42] }[opts.lvl];
         for (let i = 0; i < files.length; i++) {
           const f = files[i]; const step = (a, t) => progress((i + a) / files.length, `${f.name}: ${t}`);
-          let blob, note = null;
-          if (opts.lvl !== 'lossless') blob = pdfBlob(await rasterizePdf(f, { dpi: P[0], quality: P[1], gray: opts.gray, progress: (a, t) => step(a, t) }));
-          if (!blob || blob.size >= f.size) {
-            step(.95, 'trying lossless');
-            const d = await pdfLibLoad(f); const lossless = pdfBlob(await d.save({ useObjectStreams: true }));
-            if (blob && blob.size < f.size) { /* raster won */ }
-            else if (lossless.size < f.size) { blob = lossless; note = opts.lvl === 'lossless' ? 'text still selectable' : 'kept text — pages were already compact'; }
-            else { blob = f; note = 'already optimized · kept original'; }
-          }
-          out.add({ name: baseName(f.name) + '-compressed.pdf', blob, orig: f.size, note });
+          const cands = [];
+          if (opts.mode === 'smart') {
+            const r = await recompressPdfImages(f, { maxDim: L[0], quality: L[1], gray: opts.gray }, (a, t) => step(a * .9, t));
+            cands.push({ blob: pdfBlob(r.bytes), note: r.count ? `${r.count} image${r.count > 1 ? 's' : ''} shrunk · text kept` : 'no photos inside · text kept' });
+          } else cands.push({ blob: pdfBlob(await rasterizePdf(f, { dpi: L[2], quality: L[3], gray: opts.gray, progress: (a, t) => step(a * .9, t) })), note: 'pages flattened' });
+          cands.sort((a, b) => a.blob.size - b.blob.size);
+          let best = cands[0];
+          if (best.blob.size >= f.size) best = { blob: f, note: 'already optimized · kept original' };
+          out.add({ name: baseName(f.name) + '-compressed.pdf', blob: best.blob, orig: f.size, note: best.note });
         }
-        if (out.items.some((it, k) => it.blob === files[k])) toast('Some files were already as small as they can get.', 'info');
       },
     });
   },
@@ -403,59 +442,73 @@ tool({
   },
 });
 
-/* Draw text that may fall outside WinAnsi: falls back to a PNG of the text. */
-async function drawAnyText(doc, page, text, { x, y, size, font, color, opacity = 1, rotate = 0, rgbHex = '#000000' }) {
-  const PL = await lib('pdflib');
-  try {
-    font.encodeText(text);
-    page.drawText(text, { x, y, size, font, color, opacity, rotate: PL.degrees(rotate) });
-    return font.widthOfTextAtSize(text, size);
-  } catch {
-    const S = 4, c = makeCanvas(10, 10), cx = c.getContext('2d');
-    cx.font = `700 ${size * S}px system-ui, "Noto Sans", sans-serif`;
-    const w = Math.ceil(cx.measureText(text).width) + 4; c.width = w; c.height = Math.ceil(size * S * 1.3);
-    cx.font = `700 ${size * S}px system-ui, "Noto Sans", sans-serif`; cx.fillStyle = rgbHex; cx.textBaseline = 'alphabetic'; cx.fillText(text, 2, size * S * 1.0);
-    const png = await doc.embedPng(await (await toBlob(c, 'image/png')).arrayBuffer());
-    page.drawImage(png, { x, y: y - size * .3, width: w / S, height: c.height / S, opacity, rotate: PL.degrees(rotate) });
-    return w / S;
-  }
+/* Draw text that may be Hindi or any Indian script; falls back to a picture of the text when offline. */
+async function drawTextSmart(doc, page, text, o) {
+  const kit = doc.__kit || (doc.__kit = await pdfTextKit(doc));
+  try { await kit.prepare(text); if (kit.covered(text)) return kit.draw(page, text, o); } catch { }
+  const PL = await lib('pdflib'), S = 4, c = makeCanvas(10, 10), cx = c.getContext('2d'), font = `${o.bold ? 700 : 400} ${o.size * S}px "Noto Sans Devanagari", system-ui, sans-serif`;
+  cx.font = font; const w = Math.ceil(cx.measureText(text).width) + 4; c.width = w; c.height = Math.ceil(o.size * S * 1.4);
+  cx.font = font; cx.fillStyle = o.hex || '#000'; cx.textBaseline = 'alphabetic'; cx.fillText(text, 2, o.size * S * 1.05);
+  const png = await doc.embedPng(await (await toBlob(c, 'image/png')).arrayBuffer());
+  page.drawImage(png, { x: o.x, y: o.y - o.size * .35, width: w / S, height: c.height / S, opacity: o.opacity, rotate: PL.degrees(o.rotate || 0) });
+  return w / S;
 }
+async function textWidthSmart(doc, text, size, bold = true) {
+  const kit = doc.__kit || (doc.__kit = await pdfTextKit(doc));
+  try { await kit.prepare(text); if (kit.covered(text)) return kit.width(text, size, bold); } catch { }
+  const cx = makeCanvas(1, 1).getContext('2d'); cx.font = `${bold ? 700 : 400} ${size}px "Noto Sans Devanagari", system-ui, sans-serif`; return cx.measureText(text).width;
+}
+const toDevaDigits = s => String(s).replace(/\d/g, d => '०१२३४५६७८९'[d]);
 function hexToRgb01(hex) { const n = parseInt(hex.slice(1), 16); return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; }
 
 tool({
-  id: 'pdf-watermark', cat: 'pdf', name: 'Watermark PDF', icon: 'droplet',
-  desc: 'Stamp text like CONFIDENTIAL or DRAFT across pages, centered or tiled.', kw: 'stamp confidential draft overlay text',
+  id: 'pdf-watermark', cat: 'pdf', name: 'Watermark PDF', icon: 'droplet', hi: true,
+  desc: 'Stamp text in Hindi or English, or your logo, across pages — centered or tiled.', kw: 'stamp confidential draft overlay text logo hindi',
   mount(root, T) {
     preload('pdflib');
+    let logo = null;
     UI.fileTool(root, T, {
       accept: PDF_ACCEPT, action: 'Add watermark', actionIcon: 'droplet', sample: () => Samples.pdf(3),
       options(box) {
-        const text = UI.input('text', { value: 'CONFIDENTIAL' });
+        const kind = UI.seg('kind', [['text', 'Text'], ['logo', 'Logo image']], 'text', v => { tf.hidden = v !== 'text'; lf.hidden = v !== 'logo'; });
+        const text = UI.input('text', { value: 'CONFIDENTIAL · गोपनीय' });
+        const col = UI.color('col', '#D0352E');
+        const tf = h('div', { class: 'stack' }, UI.field('Text', text, 'Hindi and other Indian languages work.'), h('div', { class: 'row' }, h('span', { class: 'lbl' }, 'Color'), col));
+        const lin = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => { logo = lin.files[0] || null; lbtn.querySelector('span').textContent = logo ? logo.name : 'Choose logo'; } });
+        const lbtn = UI.btn('Choose logo', { kind: 'ghost', small: true, icon: 'upload', onClick: () => lin.click() });
+        const lf = h('div', { class: 'row' }, lbtn, lin); lf.hidden = true;
         const layout = UI.seg('layout', [['center', 'Center'], ['tile', 'Tiled'], ['bottom', 'Footer']], 'center');
-        const size = UI.range('size', { min: 12, max: 120, value: 64, fmt: v => v + ' pt' });
+        const size = UI.range('size', { min: 10, max: 120, value: 54, fmt: v => v + ' pt' });
         const op = UI.range('op', { min: 5, max: 100, value: 22, fmt: v => v + '%' });
         const rot = UI.range('rot', { min: -90, max: 90, value: -40, step: 5, fmt: v => v + '°' });
-        const col = UI.color('col', '#D0352E');
         const pages = UI.input('pages', { placeholder: 'All pages, or e.g. 1-3' });
-        box.append(UI.field('Text', text), UI.field('Layout', layout), UI.field('Size', size), UI.field('Opacity', op), UI.field('Angle', rot), h('div', { class: 'row' }, h('span', { class: 'lbl' }, 'Color'), col), UI.field('Pages', pages));
-        return () => ({ text: text.value || 'CONFIDENTIAL', layout: layout.value, size: +size.value, op: +op.value / 100, rot: +rot.value, col: col.value, pages: pages.value.trim() });
+        box.append(UI.field('Watermark', kind), tf, lf, UI.field('Layout', layout), UI.field('Size', size, 'For a logo, the width is four times this.'), UI.field('Opacity', op), UI.field('Angle', rot), UI.field('Pages', pages));
+        return () => ({ kind: kind.value, text: text.value || 'CONFIDENTIAL', layout: layout.value, size: +size.value, op: +op.value / 100, rot: +rot.value, col: col.value, pages: pages.value.trim() });
       },
       async run({ files, opts, progress, out }) {
         const PL = await lib('pdflib');
-        const d = await pdfLibLoad(files[0]); const font = await d.embedFont(PL.StandardFonts.HelveticaBold);
-        const [r, g, b] = hexToRgb01(opts.col); const color = PL.rgb(r, g, b);
+        if (opts.kind === 'logo' && !logo) throw new Error('Choose a logo image first.');
+        const d = await pdfLibLoad(files[0]); const [r, g, b] = hexToRgb01(opts.col); const color = PL.rgb(r, g, b);
         const pages = d.getPages(); const list = opts.pages ? parseRanges(opts.pages, pages.length) : pages.map((_, i) => i);
-        let tw; try { tw = font.widthOfTextAtSize(opts.text, opts.size); } catch { tw = opts.text.length * opts.size * .6; }
-        for (const i of list) {
-          const p = pages[i]; const { width: W, height: H } = p.getSize();
-          const th = Math.PI * opts.rot / 180, cos = Math.cos(th), sin = Math.sin(th);
-          const at = (cx, cy) => ({ x: cx - tw / 2 * cos + opts.size * .35 * sin, y: cy - tw / 2 * sin - opts.size * .35 * cos });
+        const img = opts.kind === 'logo' ? await embedImageAny(d, logo) : null;
+        if (opts.kind === 'logo' && !img) throw new Error('That logo image couldn\'t be read.');
+        const tw0 = img ? 0 : await textWidthSmart(d, opts.text, opts.size);
+        for (let n = 0; n < list.length; n++) {
+          const p = pages[list[n]]; const { width: W, height: H } = p.getSize();
+          const foot = opts.layout === 'bottom';
+          const sz = foot && !img ? Math.min(opts.size, 18) : opts.size;
+          const w = img ? opts.size * 4 : tw0 * sz / opts.size, hh = img ? w * img.height / img.width : sz;
+          const ang = foot ? 0 : opts.rot, t = ang * Math.PI / 180, cos = Math.cos(t), sin = Math.sin(t), off = img ? .5 : .35;
+          const at = (cx, cy) => ({ x: cx - w / 2 * cos + hh * off * sin, y: cy - w / 2 * sin - hh * off * cos });
           const spots = [];
           if (opts.layout === 'center') spots.push(at(W / 2, H / 2));
-          else if (opts.layout === 'bottom') spots.push({ x: (W - tw) / 2, y: 28, flat: true });
-          else { const sx = tw * Math.abs(cos) + opts.size * 2.2, sy = opts.size * 4; for (let yy = sy / 2; yy < H + sy; yy += sy) for (let xx = ((yy / sy) % 2) * sx / 2; xx < W + sx; xx += sx) spots.push(at(xx, yy)); }
-          for (const s of spots) await drawAnyText(d, p, opts.text, { x: s.x, y: s.y, size: opts.layout === 'bottom' ? Math.min(opts.size, 18) : opts.size, font, color, opacity: opts.op, rotate: s.flat ? 0 : opts.rot, rgbHex: opts.col });
-          progress(list.indexOf(i) / list.length, `Page ${i + 1}`);
+          else if (foot) spots.push({ x: (W - w) / 2, y: 26 });
+          else { const sx = w * Math.abs(cos) + hh * 2.2 + 30, sy = hh * 3.6 + 24; for (let yy = sy / 2, row = 0; yy < H + sy; yy += sy, row++) for (let xx = (row % 2) * sx / 2; xx < W + sx; xx += sx) spots.push(at(xx, yy)); }
+          for (const s of spots) {
+            if (img) p.drawImage(img, { x: s.x, y: s.y, width: w, height: hh, opacity: opts.op, rotate: PL.degrees(ang) });
+            else await drawTextSmart(d, p, opts.text, { x: s.x, y: s.y, size: sz, bold: true, color, opacity: opts.op, rotate: ang, hex: opts.col });
+          }
+          progress((n + 1) / list.length, `Page ${list[n] + 1}`);
         }
         out.add({ name: baseName(files[0].name) + '-watermarked.pdf', blob: pdfBlob(await d.save()) });
       },
@@ -464,33 +517,33 @@ tool({
 });
 
 tool({
-  id: 'page-numbers', cat: 'pdf', name: 'Add Page Numbers', icon: 'numbers',
-  desc: 'Number pages with your choice of position, style and starting number.', kw: 'paginate footer header numbering',
+  id: 'page-numbers', cat: 'pdf', name: 'Add Page Numbers', icon: 'numbers', hi: true,
+  desc: 'Number pages with English or Hindi numerals, in the position and style you choose.', kw: 'paginate footer header numbering hindi',
   mount(root, T) {
     preload('pdflib');
     UI.fileTool(root, T, {
       accept: PDF_ACCEPT, action: 'Add numbers', actionIcon: 'numbers', sample: () => Samples.pdf(5),
       options(box) {
         const pos = UI.select('pos', [['bc', 'Bottom center'], ['br', 'Bottom right'], ['bl', 'Bottom left'], ['tc', 'Top center'], ['tr', 'Top right'], ['tl', 'Top left']], 'bc');
-        const fmt = UI.select('fmt', [['{n}', '1'], ['Page {n}', 'Page 1'], ['Page {n} of {total}', 'Page 1 of 9'], ['{n} / {total}', '1 / 9'], ['- {n} -', '- 1 -']], 'Page {n} of {total}');
+        const fmt = UI.select('fmt', [['{n}', '1'], ['Page {n}', 'Page 1'], ['Page {n} of {total}', 'Page 1 of 9'], ['{n} / {total}', '1 / 9'], ['- {n} -', '- 1 -'], ['पृष्ठ {n}', 'पृष्ठ 1'], ['पृष्ठ {n} / {total}', 'पृष्ठ 1 / 9']], 'Page {n} of {total}');
+        const digits = UI.seg('dig', [['latin', '1 2 3'], ['deva', '१ २ ३']], 'latin');
         const start = UI.num('start', 1, { min: 0 });
         const size = UI.range('size', { min: 7, max: 24, value: 10, fmt: v => v + ' pt' });
         const skip = UI.check('skip', 'Skip the first page (cover)', false);
-        box.append(UI.field('Position', pos), UI.field('Style', fmt), h('div', { class: 'split' }, UI.field('Start at', start), UI.field('Size', size)), skip);
-        return () => ({ pos: pos.value, fmt: fmt.value, start: +start.value || 1, size: +size.value, skip: skip.checked });
+        box.append(UI.field('Position', pos), UI.field('Style', fmt), UI.field('Numerals', digits), h('div', { class: 'split' }, UI.field('Start at', start), UI.field('Size', size)), skip);
+        return () => ({ pos: pos.value, fmt: fmt.value, deva: digits.value === 'deva', start: +start.value || 1, size: +size.value, skip: skip.checked });
       },
       async run({ files, opts, out }) {
         const PL = await lib('pdflib');
-        const d = await pdfLibLoad(files[0]); const font = await d.embedFont(PL.StandardFonts.Helvetica);
+        const d = await pdfLibLoad(files[0]); const color = PL.rgb(.2, .22, .26);
         const pages = d.getPages(); const first = opts.skip ? 1 : 0, total = pages.length - first + opts.start - 1;
-        pages.forEach((p, i) => {
-          if (i < first) return;
-          const txt = opts.fmt.replace('{n}', i - first + opts.start).replace('{total}', total);
-          const { width: W, height: H } = p.getSize(); const w = font.widthOfTextAtSize(txt, opts.size), m = 28;
+        for (let i = first; i < pages.length; i++) {
+          let txt = opts.fmt.replace('{n}', i - first + opts.start).replace('{total}', total); if (opts.deva) txt = toDevaDigits(txt);
+          const p = pages[i]; const { width: W, height: H } = p.getSize(); const w = await textWidthSmart(d, txt, opts.size, false), m = 28;
           const x = opts.pos[1] === 'c' ? (W - w) / 2 : opts.pos[1] === 'r' ? W - m - w : m;
           const y = opts.pos[0] === 'b' ? m - opts.size * .2 : H - m - opts.size * .8;
-          p.drawText(txt, { x, y, size: opts.size, font, color: PL.rgb(.2, .22, .26) });
-        });
+          await drawTextSmart(d, p, txt, { x, y, size: opts.size, color, hex: '#33383f' });
+        }
         out.add({ name: baseName(files[0].name) + '-numbered.pdf', blob: pdfBlob(await d.save()) });
       },
     });
@@ -567,14 +620,13 @@ tool({
         const d = await pdfLibLoad(files[0]); const png = await d.embedPng(sigURL);
         const c = stage.querySelector('canvas'); const k = c.width / c.clientWidth;
         const bx = box.offsetLeft * k, by = box.offsetTop * k, bw = box.offsetWidth * k, bh = box.offsetHeight * k;
-        const font = await d.embedFont(PL.StandardFonts.Helvetica);
         const pages = d.getPages(); const targets = opts.all ? pages.map((_, i) => i) : [pageNo - 1];
         for (const i of targets) {
           const pg = await pdf.getPage(i + 1); const v = pg.getViewport({ scale: 1.6, rotation: pg.rotate });
           const [px, py] = v.convertToPdfPoint(bx, by + bh);
           const w = bw / 1.6, hh = bh / 1.6, rot = pg.rotate || 0;
           pages[i].drawImage(png, { x: px, y: py, width: w, height: hh, rotate: PL.degrees(rot) });
-          if (opts.date) { const [dx, dy] = v.convertToPdfPoint(bx, by + bh + 14 * 1.6); pages[i].drawText(new Date().toLocaleDateString(), { x: dx, y: dy, size: 10, font, color: PL.rgb(.25, .27, .3), rotate: PL.degrees(rot) }); }
+          if (opts.date) { const [dx, dy] = v.convertToPdfPoint(bx, by + bh + 14 * 1.6); await drawTextSmart(d, pages[i], new Date().toLocaleDateString(), { x: dx, y: dy, size: 10, color: PL.rgb(.25, .27, .3), hex: '#40454d', rotate: rot }); }
         }
         out.add({ name: baseName(files[0].name) + '-signed.pdf', blob: pdfBlob(await d.save()) });
       },
@@ -617,30 +669,49 @@ function dragBox(box, stage, o = {}) {
   box.addEventListener('pointerup', end); box.addEventListener('pointercancel', end);
 }
 
+/* Text lines of a page, with their height and position. */
+async function pdfLines(pdf, n) {
+  const tc = await (await pdf.getPage(n)).getTextContent(); const lines = []; let cur = null;
+  for (const it of tc.items) {
+    if (!cur) cur = { text: '', y: it.transform ? it.transform[5] : 0, h: 0 };
+    cur.text += it.str; cur.h = Math.max(cur.h, Math.abs(it.transform ? it.transform[3] : 0) || it.height || 0);
+    if (it.hasEOL) { lines.push(cur); cur = null; }
+  }
+  if (cur) lines.push(cur);
+  return lines.map(l => Object.assign(l, { text: l.text.replace(/[ \t]+/g, ' ').trim() })).filter(l => l.text);
+}
+function scannedNote(getFile) {
+  const el = h('div', { class: 'note', hidden: true }, h('b', null, 'No text found. '), 'This looks like a scanned PDF, which needs OCR to read. ',
+    h('button', { type: 'button', class: 'btn btn-primary btn-sm', css: 'margin-top:8px', onclick: () => { FS.pending = [getFile()]; location.hash = 'ocr-pdf'; } }, ic('scan', 16), h('span', null, 'Read it with OCR (Hindi + English)')));
+  return el;
+}
+
 tool({
-  id: 'pdf-to-text', cat: 'pdf', name: 'PDF to Text', icon: 'text',
-  desc: 'Pull all readable text out of a PDF to copy or save as .txt.', kw: 'extract text copy content txt',
+  id: 'pdf-to-text', cat: 'pdf', name: 'PDF to Text', icon: 'text', hi: true,
+  desc: 'Pull all readable text out of a PDF — Hindi included — to copy or save as .txt.', kw: 'extract text copy content txt hindi',
   mount(root, T) {
     preload('pdfjs');
+    let file = null;
     const ta = UI.textarea('txt', { rows: 16, mono: false, readonly: true });
     const panel = UI.panel(h('span', null, 'Extracted text'), h('div', { class: 'stack' }, ta, h('div', { class: 'row' }, UI.copyBtn(() => ta.value))));
-    panel.hidden = true;
+    const note = scannedNote(() => file); panel.hidden = true;
     UI.fileTool(root, T, {
       accept: PDF_ACCEPT, action: 'Extract text', actionIcon: 'text', sample: () => Samples.pdf(2),
-      main(extra) { extra.append(panel); },
-      options(box) { const sep = UI.check('sep', 'Mark where each page starts', true); box.append(sep); return () => ({ sep: sep.checked }); },
+      main(extra) { extra.append(note, panel); },
+      onFiles(files) { file = files[0]; note.hidden = true; panel.hidden = true; },
+      options(box) { const sep = UI.check('sep', 'Mark where each page starts', true), fix = UI.check('fix', 'Fix Hindi letter order (ि and joined letters)', true); box.append(sep, fix); return () => ({ sep: sep.checked, fix: fix.checked }); },
       async run({ files, opts, progress, out }) {
         const pdf = await pdfjsDoc(files[0]); let txt = '';
         try {
           for (let n = 1; n <= pdf.numPages; n++) {
             progress(n / pdf.numPages, `Reading page ${n}`);
-            const tc = await (await pdf.getPage(n)).getTextContent();
             if (opts.sep) txt += `${n > 1 ? '\n\n' : ''}──── Page ${n} ────\n`;
-            for (const it of tc.items) { txt += it.str; if (it.hasEOL) txt += '\n'; }
+            txt += (await pdfLines(pdf, n)).map(l => l.text).join('\n');
           }
         } finally { pdf.destroy(); }
-        const clean = txt.replace(/[ \t]+\n/g, '\n').replace(/\n{4,}/g, '\n\n\n').trim();
-        if (!clean.replace(/──── Page \d+ ────/g, '').trim()) throw new Error('No text found. This PDF is probably scanned images, which needs OCR.');
+        if (opts.fix) txt = fixIndicExtraction(txt);
+        const clean = txt.replace(/\n{4,}/g, '\n\n\n').trim();
+        if (!clean.replace(/──── Page \d+ ────/g, '').trim()) { note.hidden = false; panel.hidden = true; return; }
         ta.value = clean; panel.hidden = false;
         out.add({ name: baseName(files[0].name) + '.txt', blob: new Blob([clean], { type: 'text/plain' }), note: `${clean.split(/\s+/).length.toLocaleString()} words` });
       },
@@ -649,31 +720,36 @@ tool({
 });
 
 tool({
-  id: 'pdf-to-word', cat: 'pdf', name: 'PDF to Word', icon: 'word', pop: true,
-  desc: 'Convert PDF text into an editable Word document (.docx), keeping headings.', kw: 'pdf to docx doc editable convert word',
+  id: 'pdf-to-word', cat: 'pdf', name: 'PDF to Word', icon: 'word', pop: true, hi: true,
+  desc: 'Convert PDF text into an editable Word document (.docx), keeping headings and paragraphs.', kw: 'pdf to docx doc editable convert word hindi',
   mount(root, T) {
     preload('pdfjs', 'jszip');
+    let file = null; const note = scannedNote(() => file);
     UI.fileTool(root, T, {
       accept: PDF_ACCEPT, action: 'Convert to Word', actionIcon: 'word', sample: () => Samples.pdf(2),
-      note: 'Text, line breaks and headings carry over. Images, tables and exact layout are not reproduced.',
-      async run({ files, progress, out }) {
-        const pdf = await pdfjsDoc(files[0]); const paras = []; const heights = [];
-        try {
-          for (let n = 1; n <= pdf.numPages; n++) {
-            progress(n / pdf.numPages * .9, `Reading page ${n}`);
-            const tc = await (await pdf.getPage(n)).getTextContent();
-            let line = '', hgt = 0;
-            const push = () => { const t = line.replace(/\s+/g, ' ').trim(); if (t) { paras.push({ text: t, h: hgt }); heights.push(hgt); } line = ''; hgt = 0; };
-            for (const it of tc.items) { line += it.str; hgt = Math.max(hgt, Math.abs(it.transform[3]) || it.height || 0); if (it.hasEOL) push(); }
-            push();
-            if (n < pdf.numPages) paras.push({ pb: true });
+      note: 'Text, paragraphs and headings carry over. Images, tables and exact layout are not reproduced. For scanned PDFs, use OCR.',
+      main(extra) { extra.append(note); }, onFiles(files) { file = files[0]; note.hidden = true; },
+      options(box) { const fix = UI.check('fix', 'Fix Hindi letter order (ि and joined letters)', true); box.append(fix); return () => ({ fix: fix.checked }); },
+      async run({ files, opts, progress, out }) {
+        const pdf = await pdfjsDoc(files[0]); const pages = [];
+        try { for (let n = 1; n <= pdf.numPages; n++) { progress(n / pdf.numPages * .9, `Reading page ${n}`); pages.push(await pdfLines(pdf, n)); } } finally { pdf.destroy(); }
+        const heights = pages.flat().map(l => l.h).filter(Boolean).sort((a, b) => a - b);
+        if (!heights.length) { note.hidden = false; return; }
+        const med = heights[heights.length >> 1] || 11, paras = [];
+        pages.forEach((lines, pi) => {
+          let cur = null;
+          for (const l of lines) {
+            const t = opts.fix ? fixIndicExtraction(l.text) : l.text, head = l.h > med * 1.25;
+            const join = cur && !head && !cur.head && Math.abs(cur.h - l.h) < med * .3 && cur.y - l.y > 0 && cur.y - l.y < cur.h * 1.8;
+            if (join) { cur.text = /[A-Za-z]-$/.test(cur.text) ? cur.text.slice(0, -1) + t : cur.text + ' ' + t; cur.y = l.y; }
+            else { if (cur) paras.push(cur); cur = { text: t, y: l.y, h: l.h, head }; }
           }
-        } finally { pdf.destroy(); }
-        if (!heights.length) throw new Error('No text found. This PDF is probably scanned images, which needs OCR.');
-        const med = heights.slice().sort((a, b) => a - b)[heights.length >> 1] || 11;
-        const doc = paras.map(p => p.pb ? p : p.h > med * 1.25 ? { text: p.text, bold: true, size: Math.min(28, Math.round(p.h)) } : { text: p.text });
+          if (cur) paras.push(cur);
+          if (pi < pages.length - 1) paras.push({ pb: true });
+        });
+        const doc = paras.map(p => p.pb ? p : p.head ? { text: p.text, bold: true, size: Math.min(28, Math.round(p.h)) } : { text: p.text });
         progress(.95, 'Writing .docx');
-        out.add({ name: baseName(files[0].name) + '.docx', blob: await makeDocx(doc), note: `${heights.length} paragraphs` });
+        out.add({ name: baseName(files[0].name) + '.docx', blob: await makeDocx(doc), note: `${paras.filter(p => !p.pb).length} paragraphs` });
       },
     });
   },
@@ -752,6 +828,270 @@ tool({
           p.setMediaBox(mb.x + opts.l, mb.y + opts.b, w, hh); p.setCropBox(mb.x + opts.l, mb.y + opts.b, w, hh);
         }
         out.add({ name: baseName(files[0].name) + '-cropped.pdf', blob: pdfBlob(await d.save()) });
+      },
+    });
+  },
+});
+
+tool({
+  id: 'protect-pdf', cat: 'pdf', name: 'Protect PDF', icon: 'lock', pop: true,
+  desc: 'Add a password to a PDF with AES-256 encryption, and choose what others may do with it.', kw: 'password encrypt lock secure protect',
+  mount(root, T) {
+    preload('pdflib', 'md5');
+    UI.fileTool(root, T, {
+      accept: PDF_ACCEPT, action: 'Protect PDF', actionIcon: 'lock', sample: () => Samples.pdf(2),
+      options(box) {
+        const p1 = UI.input('pw', { type: 'password', placeholder: 'Password' }), p2 = UI.input('pw2', { type: 'password', placeholder: 'Type it again' });
+        const show = UI.check('show', 'Show password', false, () => { p1.type = p2.type = show.checked ? 'text' : 'password'; });
+        const own = UI.input('owner', { type: 'password', placeholder: 'Optional' });
+        const pr = UI.check('print', 'Allow printing', true), cp = UI.check('copy', 'Allow copying text', true), md = UI.check('modify', 'Allow editing pages', true), an = UI.check('annot', 'Allow comments and form filling', true);
+        box.append(UI.field('Password to open the PDF', p1), p2, show, UI.field('Owner password', own, 'Lets you change these permissions later. Leave empty to use the same password.'), h('span', { class: 'lbl' }, 'Permissions'), pr, cp, md, an, h('p', { class: 'hint' }, 'AES-256 is the strongest standard PDF encryption. A lost password can\'t be recovered.'));
+        return () => ({ pw: p1.value, pw2: p2.value, owner: own.value, perms: { print: pr.checked, copy: cp.checked, modify: md.checked, annotate: an.checked } });
+      },
+      async run({ files, opts, progress, out }) {
+        if (!opts.pw) throw new Error('Enter a password.');
+        if (opts.pw !== opts.pw2) throw new Error('The two passwords don\'t match.');
+        const d = await pdfLibLoad(files[0]); progress(.35, 'Encrypting with AES-256…');
+        const bytes = await encryptPdfDoc(d, opts.pw, opts.owner || opts.pw, opts.perms);
+        progress(.85, 'Checking the password works…');
+        const chk = await (await lib('pdfjs')).getDocument({ data: bytes.slice(), password: opts.pw, isEvalSupported: false }).promise; const n = chk.numPages; chk.destroy();
+        out.add({ name: baseName(files[0].name) + '-protected.pdf', blob: pdfBlob(bytes), note: `AES-256 · ${n} page${n > 1 ? 's' : ''}` });
+      },
+    });
+  },
+});
+
+tool({
+  id: 'unlock-pdf', cat: 'pdf', name: 'Unlock PDF', icon: 'unlock', pop: true,
+  desc: 'Remove the password from a PDF you can open — e-Aadhaar, bank statements, tax forms and more.', kw: 'remove password decrypt unprotect aadhaar bank statement salary slip itr',
+  mount(root, T) {
+    preload('pdflib', 'pdfjs', 'md5');
+    UI.fileTool(root, T, {
+      accept: PDF_ACCEPT, multiple: true, action: 'Unlock', actionIcon: 'unlock', zipName: 'unlocked-pdfs.zip',
+      sample: async () => { const d = await pdfLibLoad(await Samples.pdf(2)); return new File([await encryptPdfDoc(d, '1234', '1234')], 'sample-locked-password-1234.pdf', { type: 'application/pdf' }); },
+      options(box) { const pw = UI.input('pw', { type: 'password', placeholder: 'Asked for if needed' }); box.append(UI.field('Current password', pw, 'You need the password that opens the file. This tool removes it; it can\'t guess unknown passwords. For e-Aadhaar the password is the first 4 letters of your name in capitals plus your birth year.')); return () => ({ pw: pw.value }); },
+      async run({ files, opts, progress, out }) {
+        for (let i = 0; i < files.length; i++) {
+          const f = files[i]; const step = (a, t) => progress((i + a) / files.length, `${f.name}: ${t}`);
+          if (!(await isPdfEncrypted(f))) { out.add({ name: f.name, blob: f, note: 'had no password' }); continue; }
+          if (opts.pw && !pdfPasswords.get(f)) pdfPasswords.set(f, opts.pw);
+          step(.1, 'decrypting');
+          let blob = null, note = 'password removed';
+          try {
+            const doc = await unlockPdfDoc(await f.arrayBuffer(), f);
+            const bytes = await doc.save({ useObjectStreams: true });
+            const pdfjs = await lib('pdfjs'); const a = await pdfjs.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise;
+            const b = await pdfjsDoc(f); const ok = a.numPages === b.numPages; await a.getPage(1); a.destroy(); b.destroy();
+            if (ok) blob = pdfBlob(bytes);
+          } catch (e) { if (/Cancelled/.test(e.message)) throw e; }
+          if (!blob) { step(.3, 'rebuilding pages'); blob = pdfBlob(await rasterizePdf(f, { dpi: 170, quality: .85, progress: (a, t) => step(.3 + a * .7, t) })); note = 'password removed · pages rebuilt as images'; }
+          out.add({ name: baseName(f.name).replace(/-?locked.*$/i, '') + '-unlocked.pdf', blob, note });
+        }
+      },
+    });
+  },
+});
+
+tool({
+  id: 'fill-pdf-form', cat: 'pdf', name: 'Fill PDF Form', icon: 'form', hi: true,
+  desc: 'Type into a PDF\'s form fields in Hindi or English, then save it filled or flattened.', kw: 'fill form fields acroform application hindi type',
+  mount(root, T) {
+    preload('pdflib');
+    const list = h('div', { class: 'stack' }); const panel = UI.panel('Form fields', list); panel.hidden = true;
+    let controls = [];
+    UI.fileTool(root, T, {
+      accept: PDF_ACCEPT, action: 'Save filled PDF', actionIcon: 'check', sample: () => Samples.formPdf(),
+      main(extra) { extra.append(panel); },
+      async onFiles(files) {
+        list.textContent = ''; controls = []; panel.hidden = !files.length; if (!files.length) return;
+        const PL = await lib('pdflib');
+        let form; try { form = (await pdfLibLoad(files[0])).getForm(); } catch (e) { list.append(h('div', { class: 'err-box' }, errMsg(e))); return; }
+        const fields = form.getFields();
+        if (!fields.length) { list.append(h('div', { class: 'note' }, 'This PDF has no fillable fields. Use ', h('a', { href: '#add-text-pdf' }, 'Add Text to PDF'), ' to type anywhere on the page instead.')); return; }
+        fields.forEach((f, i) => {
+          const name = f.getName(), label = name.split('.').pop().replace(/[_-]+/g, ' ');
+          let el = null, get = null;
+          if (f instanceof PL.PDFTextField) { el = f.isMultiline() ? UI.textarea('f' + i, { rows: 3, value: f.getText() || '', spell: true }) : UI.input('f' + i, { value: f.getText() || '', spell: true }); get = () => el.value; }
+          else if (f instanceof PL.PDFCheckBox) { el = UI.check('f' + i, label, f.isChecked()); get = () => el.checked; }
+          else if (f instanceof PL.PDFDropdown || f instanceof PL.PDFRadioGroup) { const opts = f.getOptions(); const sel = f.getSelected(); el = UI.select('f' + i, [['', '—'], ...opts.map(o => [o, o])], Array.isArray(sel) ? sel[0] || '' : sel || ''); get = () => el.value; }
+          else if (f instanceof PL.PDFOptionList) { const opts = f.getOptions(); const sel = new Set(f.getSelected()); el = h('div', { class: 'stack', css: 'gap:4px' }, opts.map((o, k) => UI.check(`f${i}o${k}`, o, sel.has(o)))); get = () => opts.filter((o, k) => el.children[k].checked); }
+          else return;
+          if (f.isReadOnly && f.isReadOnly()) { const inp = el.querySelector ? el.querySelector('input,select,textarea') || el : el; inp.disabled = true; }
+          controls.push({ name, get });
+          list.append(f instanceof PL.PDFCheckBox ? el : UI.field(label, el));
+        });
+      },
+      options(box) { const flat = UI.check('flat', 'Flatten (fields can no longer be edited)', false); box.append(flat, h('p', { class: 'hint' }, 'Hindi and other Indian languages are supported in text fields.')); return () => ({ flat: flat.checked }); },
+      async run({ files, opts, out }) {
+        if (!controls.length) throw new Error('There are no fields to fill in this PDF.');
+        const PL = await lib('pdflib'); const d = await pdfLibLoad(files[0]); const form = d.getForm();
+        const kit = await pdfTextKit(d); const textVals = [];
+        for (const c of controls) {
+          const f = form.getField(c.name), v = c.get();
+          if (f instanceof PL.PDFTextField) { f.setText(v || undefined); if (v) textVals.push([f, v]); }
+          else if (f instanceof PL.PDFCheckBox) v ? f.check() : f.uncheck();
+          else if (f instanceof PL.PDFDropdown) v ? f.select(v) : f.clear();
+          else if (f instanceof PL.PDFRadioGroup) v ? f.select(v) : f.clear();
+          else if (f instanceof PL.PDFOptionList) f.select(v);
+        }
+        const indic = textVals.filter(([, v]) => hasIndic(v));
+        if (indic.length) {
+          try { await kit.prepare(indic.map(x => x[1]).join(' '), false); } catch (e) { throw new Error('Couldn\'t download the Hindi font needed for these fields. Check your connection.'); }
+          for (const [f, v] of indic) { const sc = SCRIPTS.find(s => s.re.test(v)); f.updateAppearances(kit.fonts[sc.id + '0']); }
+        }
+        if (opts.flat) form.flatten();
+        out.add({ name: baseName(files[0].name) + '-filled.pdf', blob: pdfBlob(await d.save()), note: opts.flat ? 'flattened' : 'still editable' });
+      },
+    });
+  },
+});
+
+tool({
+  id: 'add-text-pdf', cat: 'pdf', name: 'Add Text to PDF', icon: 'type', hi: true,
+  desc: 'Click anywhere on a page and type — fill non-fillable forms in Hindi or English.', kw: 'type on pdf write edit text annotate fill hindi',
+  mount(root, T) {
+    preload('pdflib', 'pdfjs');
+    let pdf = null, pageNo = 1; const items = [];
+    T.onCleanup(() => pdf && pdf.destroy());
+    const R = 1.5;
+    const stage = h('div', { class: 'stage', css: 'cursor:text' });
+    const pageSel = UI.select('page', [['1', 'Page 1']], '1', () => { pageNo = +pageSel.value; showPage(); });
+    const panel = UI.panel(h('span', null, 'Click the page to add text'), pageSel); panel.append(h('div', { css: 'display:grid;place-items:center' }, stage)); panel.hidden = true;
+    let sizeEl, colEl;
+    const scale = () => { const c = stage.querySelector('canvas'); return c ? c.clientWidth / c.width : 1; };
+    function place(it) {
+      const k = scale();
+      Object.assign(it.el.style, { left: it.x * k + 'px', top: it.y * k + 'px', fontSize: it.size * R * k + 'px', color: it.color });
+    }
+    function addItem(x, y, text = '') {
+      const it = { page: pageNo, x, y, size: +sizeEl.value, color: colEl.value, text };
+      const ed = h('div', { class: 'tx-edit', contenteditable: 'true', spellcheck: 'true' }, text);
+      const grip = h('span', { class: 'tx-grip', title: 'Drag to move' }, ic('grip', 14));
+      const del = h('button', { type: 'button', class: 'tx-del', 'aria-label': 'Remove text' }, ic('x', 12));
+      it.el = h('div', { class: 'tx-item' }, grip, ed, del); it.ed = ed;
+      ed.addEventListener('input', () => { it.text = ed.innerText; });
+      ed.addEventListener('pointerdown', e => e.stopPropagation());
+      del.addEventListener('click', e => { e.stopPropagation(); it.el.remove(); items.splice(items.indexOf(it), 1); });
+      let sx, sy, ox, oy, dragging = false;
+      grip.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); grip.setPointerCapture(e.pointerId); dragging = true; sx = e.clientX; sy = e.clientY; ox = it.x; oy = it.y; });
+      grip.addEventListener('pointermove', e => { if (!dragging) return; const k = scale(); it.x = ox + (e.clientX - sx) / k; it.y = oy + (e.clientY - sy) / k; place(it); });
+      grip.addEventListener('pointerup', () => { dragging = false; });
+      items.push(it); stage.append(it.el); place(it); setTimeout(() => ed.focus(), 20);
+      return it;
+    }
+    stage.addEventListener('pointerdown', e => {
+      if (e.target.closest('.tx-item')) return;
+      const r = stage.getBoundingClientRect(), k = scale();
+      const it = addItem((e.clientX - r.left) / k, (e.clientY - r.top) / k - +sizeEl.value * R * .6);
+      e.preventDefault();
+    });
+    async function showPage() {
+      const c = await renderPage(pdf, pageNo, R); c.style.cssText = 'max-width:100%;display:block';
+      stage.textContent = ''; stage.append(c);
+      items.forEach(it => { if (it.page === pageNo) { stage.append(it.el); requestAnimationFrame(() => place(it)); } });
+    }
+    const onResize = () => items.forEach(it => it.page === pageNo && place(it)); window.addEventListener('resize', onResize); T.onCleanup(() => window.removeEventListener('resize', onResize));
+    UI.fileTool(root, T, {
+      accept: PDF_ACCEPT, action: 'Save PDF', actionIcon: 'check', sample: () => Samples.pdf(2),
+      main(extra) { extra.append(panel); },
+      async onFiles(files) {
+        if (pdf) { pdf.destroy(); pdf = null; } items.splice(0).forEach(it => it.el.remove()); panel.hidden = !files.length; if (!files.length) return;
+        pdf = await pdfjsDoc(files[0]); pageNo = 1; pageSel.textContent = '';
+        for (let i = 1; i <= pdf.numPages; i++) pageSel.append(h('option', { value: String(i) }, `Page ${i}`));
+        await showPage();
+        if (files[0].name.startsWith('sample-')) { addItem(70, 640, 'आवेदक: राधा शर्मा'); addItem(70, 680, 'Approved — 28/11/2026'); }
+      },
+      options(box) {
+        sizeEl = UI.range('size', { min: 6, max: 48, value: 14, fmt: v => v + ' pt', onInput: () => items.forEach(it => { it.size = +sizeEl.value; place(it); }) });
+        colEl = UI.color('col', '#1a2a6c', () => items.forEach(it => { it.color = colEl.value; place(it); }));
+        box.append(UI.field('Text size', sizeEl), h('div', { class: 'row' }, h('span', { class: 'lbl' }, 'Color'), colEl), h('p', { class: 'hint' }, 'Click the page to add a text box, type in it, and drag the handle to move it. Hindi and other Indian languages work.'));
+        return () => ({});
+      },
+      async run({ files, out }) {
+        const live = items.filter(it => (it.text || '').trim()); if (!live.length) throw new Error('Click the page and type some text first.');
+        const PL = await lib('pdflib'); const d = await pdfLibLoad(files[0]); const pages = d.getPages();
+        for (const it of live) {
+          const pg = await pdf.getPage(it.page); const v = pg.getViewport({ scale: R, rotation: pg.rotate }); const [r, g, b] = hexToRgb01(it.color);
+          it.text.split('\n').forEach((ln, li) => {
+            const [px, py] = v.convertToPdfPoint(it.x + 4, it.y + it.size * R * (1.0 + li * 1.25));
+            pages[it.page - 1].__q = (pages[it.page - 1].__q || []).concat([[ln, px, py, it.size, PL.rgb(r, g, b), it.color, pg.rotate || 0]]);
+          });
+        }
+        for (const p of pages) for (const [ln, x, y, size, color, hex, rot] of (p.__q || [])) if (ln.trim()) await drawTextSmart(d, p, ln, { x, y, size, color, hex, rotate: rot });
+        out.add({ name: baseName(files[0].name) + '-edited.pdf', blob: pdfBlob(await d.save()), note: `${live.length} text box${live.length > 1 ? 'es' : ''}` });
+      },
+    });
+  },
+});
+
+/* OCR pipeline shared by the PDF and image OCR tools. */
+async function ocrToOutputs(count, getSource, opts, progress, out, base) {
+  const texts = [], paras = [], keep = [];
+  for (let i = 0; i < count; i++) {
+    const src = await getSource(i);
+    const r = await ocrImage(src.canvas, opts.langs, m => progress((i + (m.status === 'recognizing text' ? m.progress || 0 : 0)) / count, `${src.label}: ${ocrLogText(m)}`));
+    texts.push(count > 1 ? `──── ${src.label} ────\n${r.text}` : r.text);
+    r.text.split(/\n{2,}/).forEach(p => p.trim() && paras.push({ text: p.replace(/\n/g, ' ') })); if (i < count - 1) paras.push({ pb: true });
+    if (opts.out === 'pdf') keep.push({ src, r }); else src.canvas.width = src.canvas.height = 0;
+  }
+  const all = texts.join('\n\n');
+  if (!all.replace(/──── .* ────/g, '').trim()) throw new Error('No text was recognised. Try a sharper scan, or choose the right language.');
+  if (opts.out === 'pdf') {
+    progress(.97, 'Building searchable PDF');
+    const PL = await lib('pdflib'); const pdf = await PL.PDFDocument.create(); pdf.setCreator('DocStock');
+    const kit = await pdfTextKit(pdf); try { await kit.prepare(all, false); } catch { }
+    for (const { src, r } of keep) {
+      const page = pdf.addPage([src.wPt, src.hPt]);
+      const jpg = await pdf.embedJpg(await (await toBlob(src.canvas, 'image/jpeg', .8)).arrayBuffer());
+      page.drawImage(jpg, { x: 0, y: 0, width: src.wPt, height: src.hPt });
+      const k = src.wPt / src.canvas.width;
+      page.pushOperators(PL.PDFOperator.of('Tr', [PL.PDFNumber.of(3)]));
+      for (const ln of r.lines) {
+        const bh = (ln.bbox.y1 - ln.bbox.y0) * k, bw = (ln.bbox.x1 - ln.bbox.x0) * k; if (bh <= 0 || bw <= 0) continue;
+        try {
+          const size = bh * .8, mw = kit.width(ln.text, size); if (!mw) continue;
+          page.pushOperators(PL.PDFOperator.of('Tz', [PL.PDFNumber.of(clamp(bw / mw * 100, 10, 1000))]));
+          kit.draw(page, ln.text, { x: ln.bbox.x0 * k, y: src.hPt - ln.bbox.y1 * k + bh * .22, size });
+        } catch { /* skip characters this font can't encode */ }
+      }
+      page.pushOperators(PL.PDFOperator.of('Tz', [PL.PDFNumber.of(100)]), PL.PDFOperator.of('Tr', [PL.PDFNumber.of(0)]));
+      src.canvas.width = src.canvas.height = 0;
+    }
+    out.add({ name: base + '-searchable.pdf', blob: pdfBlob(await pdf.save()), note: `${count} page${count > 1 ? 's' : ''} · selectable text added` });
+  }
+  if (opts.out === 'docx') out.add({ name: base + '-ocr.docx', blob: await makeDocx(paras) });
+  out.add({ name: base + '-ocr.txt', blob: new Blob([all], { type: 'text/plain' }), note: `${all.split(/\s+/).filter(Boolean).length.toLocaleString()} words` });
+  return all;
+}
+function ocrTextPanel() {
+  const ta = UI.textarea('ocrtxt', { rows: 14, readonly: true, spell: false });
+  const panel = UI.panel(h('span', null, 'Recognised text'), h('div', { class: 'stack' }, ta, h('div', { class: 'row' }, UI.copyBtn(() => ta.value))));
+  panel.hidden = true; return { panel, show(t) { ta.value = t; panel.hidden = false; } };
+}
+function ocrOptions(box, withPages) {
+  const langs = UI.langPicker('langs'), outF = UI.seg('out', [['txt', 'Text'], ['docx', 'Word'], ['pdf', 'Searchable PDF']], 'txt');
+  const pages = withPages && UI.input('pages', { placeholder: 'All pages, or e.g. 1-3' });
+  box.append(UI.field('Languages in the document', langs, 'Pick only the languages that appear: fewer languages read faster and more accurately.'), UI.field('Output', outF), pages && UI.field('Pages', pages));
+  return () => ({ langs: langs.value, out: outF.value, pages: pages ? pages.value.trim() : '' });
+}
+tool({
+  id: 'ocr-pdf', cat: 'pdf', name: 'Scanned PDF to Text (OCR)', icon: 'scan', hi: true,
+  desc: 'Read scanned PDFs in Hindi, English and 12 more Indian languages — get text, Word or a searchable PDF.', kw: 'ocr scan recognise recognize extract hindi text searchable image to text',
+  mount(root, T) {
+    preload('pdfjs', 'tesseract');
+    const res = ocrTextPanel();
+    UI.fileTool(root, T, {
+      accept: PDF_ACCEPT, action: 'Read text', actionIcon: 'scan', sample: () => Samples.scannedPdf(),
+      note: 'The first run downloads the OCR engine and language data (about 2–15 MB per language). Later runs start quickly.',
+      main(extra) { extra.append(res.panel); },
+      options: box => ocrOptions(box, true),
+      async run({ files, opts, progress, out }) {
+        const pdf = await pdfjsDoc(files[0]);
+        try {
+          const list = opts.pages ? parseRanges(opts.pages, pdf.numPages) : [...Array(pdf.numPages).keys()];
+          const txt = await ocrToOutputs(list.length, async i => { const n = list[i] + 1, pg = await pdf.getPage(n), vp = pg.getViewport({ scale: 1, rotation: pg.rotate }); return { canvas: await renderPage(pdf, n, 2.8), wPt: vp.width, hPt: vp.height, label: `Page ${n}` }; }, opts, progress, out, baseName(files[0].name));
+          res.show(txt);
+        } finally { pdf.destroy(); }
       },
     });
   },
